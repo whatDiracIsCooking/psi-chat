@@ -147,36 +147,91 @@ class TestSearchModeCLI:
             assert "No results" in result.output
 
 
-class TestCitationsExportCLI:
-    def test_export_empty(self, tmp_path):
-        runner = CliRunner()
-        with runner.isolated_filesystem(temp_dir=tmp_path):
-            Path("data/db").mkdir(parents=True)
+OLD_CITATIONS_DDL = """
+CREATE TABLE citations (
+    citing_paper_id INTEGER NOT NULL REFERENCES papers(id),
+    cited_paper_id  INTEGER NOT NULL REFERENCES papers(id),
+    PRIMARY KEY (citing_paper_id, cited_paper_id)
+);
+"""
 
-            from psi_chat.graph.db import init_db
-            init_db(Path("data/db/psi.db"))
 
-            result = runner.invoke(cli, ["citations", "export"])
-            assert result.exit_code == 0
-            assert "No citation edges" in result.output
+@pytest.fixture
+def old_db(tmp_path, monkeypatch):
+    """A database from before the citation graph was removed."""
+    from psi_chat import cli as cli_module
+    from psi_chat.graph.db import init_db
 
-    def test_export_with_edges(self, tmp_path):
-        runner = CliRunner()
-        with runner.isolated_filesystem(temp_dir=tmp_path):
-            Path("data/db").mkdir(parents=True)
+    path = tmp_path / "db" / "psi.db"
+    monkeypatch.setattr(cli_module, "SQLITE_PATH", path)
+    monkeypatch.setattr(cli_module, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cli_module, "CHROMA_PATH", str(tmp_path / "chroma"))
+    db = init_db(path)
+    db.executescript(OLD_CITATIONS_DDL)
+    db.executemany(
+        "INSERT INTO papers (id, title, source, pdf_path, ingested) VALUES (?, ?, ?, ?, ?)",
+        [
+            (1, "Real", "local", "pdfs/real.pdf", 1),
+            (2, "Placeholder", "stub", None, 0),
+            (3, "Tagged placeholder", "stub", None, 0),
+            (4, "Placeholder with PDF", "stub", "pdfs/x.pdf", 0),
+            (5, "Real, no PDF", "s2", None, 0),
+        ],
+    )
+    db.execute("INSERT INTO tags VALUES (3, 'keep')")
+    db.executemany("INSERT INTO citations VALUES (?, ?)", [(2, 1), (3, 1), (1, 4)])
+    db.commit()
+    yield db
+    db.close()
 
-            from psi_chat.graph.db import init_db
-            db = init_db(Path("data/db/psi.db"))
-            db.execute("INSERT INTO papers (id, title, year) VALUES (1, 'Paper A', 2023)")
-            db.execute("INSERT INTO papers (id, title, year) VALUES (2, 'Paper B', 2022)")
-            db.execute("INSERT INTO citations VALUES (1, 2)")
-            db.commit()
-            db.close()
 
-            result = runner.invoke(cli, ["citations", "export", "--format", "dot"])
-            assert result.exit_code == 0
-            assert "digraph" in result.output
-            assert "1 -> 2" in result.output
+def _paper_ids(db):
+    return [r["id"] for r in db.execute("SELECT id FROM papers ORDER BY id")]
+
+
+class TestCitationCleanupCLI:
+    def test_reports_without_deleting(self, old_db):
+        result = CliRunner().invoke(cli, ["papers", "cleanup-citations"])
+        assert result.exit_code == 0
+        assert "Placeholder papers: 1" in result.output
+        assert "Nothing deleted" in result.output
+        assert _paper_ids(old_db) == [1, 2, 3, 4, 5]
+        assert old_db.execute("SELECT COUNT(*) FROM citations").fetchone()[0] == 3
+
+    def test_yes_deletes_only_placeholders(self, old_db):
+        result = CliRunner().invoke(cli, ["papers", "cleanup-citations", "--yes"])
+        assert result.exit_code == 0, result.output
+        assert _paper_ids(old_db) == [1, 3, 4, 5]
+
+        result = CliRunner().invoke(cli, ["papers", "cleanup-citations", "--yes"])
+        assert "Nothing to clean up" in result.output
+
+    def test_remove_paper_with_old_citations(self, old_db):
+        result = CliRunner().invoke(cli, ["papers", "remove", "1"])
+        assert result.exit_code == 0, result.output
+        assert _paper_ids(old_db) == [2, 3, 4, 5]
+
+
+class TestImportLocalLookup:
+    @pytest.mark.parametrize(
+        ("lookup", "message"),
+        [
+            (AsyncMock(side_effect=RuntimeError("rate limited")), "lookup failed (rate limited)"),
+            (AsyncMock(return_value=None), "No Semantic Scholar match"),
+        ],
+    )
+    def test_missing_metadata_is_reported(self, tmp_path, monkeypatch, lookup, message):
+        from psi_chat import cli as cli_module
+
+        monkeypatch.setattr(cli_module, "SQLITE_PATH", tmp_path / "db" / "psi.db")
+        monkeypatch.setattr(cli_module, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(cli_module, "PDF_DIR", tmp_path / "pdfs")
+        pdf = tmp_path / "paper.pdf"
+        pdf.write_bytes(b"not a real pdf")
+        with patch("psi_chat.downloader.semantic_scholar.search_s2_by_title", lookup):
+            result = CliRunner().invoke(cli, ["import-local", str(pdf), "--no-ingest"])
+        assert result.exit_code == 0, result.output
+        assert message in result.output
 
 
 class TestSyncCLI:

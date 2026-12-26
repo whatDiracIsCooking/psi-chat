@@ -1,4 +1,4 @@
-"""Semantic Scholar Graph API client for metadata, citation data, and title search."""
+"""Semantic Scholar Graph API client for metadata and title search."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ log = logging.getLogger(__name__)
 S2_BASE = "https://api.semanticscholar.org/graph/v1"
 MAX_RETRIES = 5
 PAPER_FIELDS = "paperId,externalIds,title,authors,abstract,year,citationCount,referenceCount"
-CITATION_FIELDS = "paperId,externalIds,title,authors,year"
 
 _semaphore: asyncio.Semaphore | None = None
 
@@ -100,75 +99,3 @@ async def search_s2_by_title(title: str, api_key: str = "") -> dict | None:
     if not data:
         return None
     return _parse_paper(data[0])
-
-
-async def fetch_s2_citations(
-    s2_id: str, api_key: str = "", limit: int = 100
-) -> list[dict]:
-    """Fetch papers that cite the given paper, paginated up to limit."""
-    results = []
-    offset = 0
-    sem = _get_semaphore(api_key)
-
-    while offset < limit:
-        batch = min(100, limit - offset)
-        async with sem:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await _request_with_retry(
-                    client, "GET",
-                    f"{S2_BASE}/paper/{s2_id}/citations",
-                    params={"fields": CITATION_FIELDS, "limit": batch, "offset": offset},
-                    headers=_headers(api_key),
-                )
-            if resp.status_code == 404:
-                return results
-            resp.raise_for_status()
-            if not api_key:
-                await asyncio.sleep(1.0)
-
-        data = resp.json().get("data", [])
-        if not data:
-            break
-        for item in data:
-            paper = item.get("citingPaper")
-            if paper and paper.get("paperId"):
-                results.append(_parse_paper(paper))
-        offset += len(data)
-
-    return results
-
-
-async def fetch_s2_references(
-    s2_id: str, api_key: str = "", limit: int = 100
-) -> list[dict]:
-    """Fetch papers referenced by the given paper, paginated up to limit."""
-    results = []
-    offset = 0
-    sem = _get_semaphore(api_key)
-
-    while offset < limit:
-        batch = min(100, limit - offset)
-        async with sem:
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await _request_with_retry(
-                    client, "GET",
-                    f"{S2_BASE}/paper/{s2_id}/references",
-                    params={"fields": CITATION_FIELDS, "limit": batch, "offset": offset},
-                    headers=_headers(api_key),
-                )
-            if resp.status_code == 404:
-                return results
-            resp.raise_for_status()
-            if not api_key:
-                await asyncio.sleep(1.0)
-
-        data = resp.json().get("data", [])
-        if not data:
-            break
-        for item in data:
-            paper = item.get("citedPaper")
-            if paper and paper.get("paperId"):
-                results.append(_parse_paper(paper))
-        offset += len(data)
-
-    return results

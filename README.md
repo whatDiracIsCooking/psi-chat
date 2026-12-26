@@ -26,10 +26,10 @@ raw_pdf/           local PDFs to import
 data/              persistent volume (SQLite, ChromaDB, PDFs, extracted text)
 src/psi_chat/
   downloader/      arXiv, Semantic Scholar, Unpaywall backends
-  graph/           SQLite schema + citation graph queries
+  graph/           SQLite schema + paper queries
   ingest/          PDF→text (pymupdf + Tesseract OCR fallback), chunking, embedding (sentence-transformers)
-  mcp_server/      FastMCP server exposing 11 tools for Claude
-  export.py        BibTeX and DOT graph export
+  mcp_server/      FastMCP server exposing 7 tools for Claude
+  export.py        BibTeX export
   cli.py           click CLI
 ```
 
@@ -39,7 +39,6 @@ src/psi_chat/
 psi add <identifier>                   # download + ingest from arXiv/S2/Unpaywall
     identifiers: arxiv:ID, doi:DOI, s2:ID, or bare arXiv ID / DOI
     --no-ingest                        # skip auto-ingest
-    --hydrate                          # fetch citation graph from Semantic Scholar
     --from-file <path>                 # add multiple papers from a file (one ID per line)
 
 psi import-local <path>               # import a local PDF or directory of PDFs
@@ -61,13 +60,14 @@ psi papers list [--year YEAR]          # list papers
 psi papers show <id>                   # detailed metadata (includes tags)
 psi papers remove <id>                 # delete paper + embeddings
 psi papers link <id> <identifier>      # link to S2 by arxiv:ID, doi:DOI, or s2:ID
-    --hydrate                          # auto-fetch citations after linking
-psi papers link-all [--hydrate]        # bulk-link all unlinked papers via S2 title search
+psi papers link-all                    # bulk-link all unlinked papers via S2 title search
 psi papers export [--format bibtex]    # export library as BibTeX
     --paper-id ID                      # export a single paper
 psi papers tag <id> <tag>              # add a tag
 psi papers untag <id> <tag>            # remove a tag
 psi papers update <id>                 # re-fetch metadata from Semantic Scholar
+psi papers cleanup-citations           # report leftovers of the removed citation graph
+    --yes                              # delete them
 psi papers related <id> [--top-k N]    # find similar papers via embedding similarity
 
 psi search <query> [--top-k N]        # RAG search across all papers
@@ -78,19 +78,12 @@ psi ingest paper <id>                  # ingest a specific paper
     --force                            # re-extract and re-embed even if already ingested
 psi ingest all                         # ingest all pending
 
-psi citations hydrate <id> [--depth N] # fetch citations from Semantic Scholar
-psi citations hydrate-all              # bulk-fetch citations for all linked papers
-psi citations show <id>                # show citing/referenced papers
-psi citations common <id_a> <id_b>     # shared references between two papers
-psi citations export [--format dot]    # export citation graph as Graphviz DOT
-    --paper-id ID [--depth N]          # center on a paper
-
 psi serve [--transport stdio|streamable-http] [--port 8321]
 ```
 
 ## MCP tools
 
-The server exposes 11 tools for Claude:
+The server exposes 7 tools for Claude:
 
 | Tool | Description |
 |------|-------------|
@@ -100,10 +93,6 @@ The server exposes 11 tools for Claude:
 | `list_papers` | browse library (filter by year, tag) |
 | `get_paper_details` | full metadata + abstract + tags |
 | `get_paper_text` | full extracted text |
-| `get_paper_citations` | papers that cite this paper |
-| `get_paper_references` | papers this paper cites |
-| `get_citation_network` | subgraph around a paper |
-| `find_common_references` | shared citations between two papers |
 | `get_related_papers` | find similar papers via embeddings |
 
 Connect via `.mcp.json` (already configured for `http://localhost:8321/mcp`).
@@ -131,6 +120,18 @@ that starts Claude Code and add this to the `psi` entry in `.mcp.json`:
 
 ```bash
 cp .env.example .env   # edit with your API keys
+```
+
+## Upgrading from a version with the citation graph
+
+The citation graph has been removed. Existing databases keep working, but may still hold
+placeholder papers it created. Preview them, then delete them:
+
+```bash
+docker compose build
+docker compose run --rm psi papers cleanup-citations
+docker compose run --rm psi papers cleanup-citations --yes
+docker compose up -d
 ```
 
 ## Development

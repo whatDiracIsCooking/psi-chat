@@ -1,4 +1,4 @@
-"""FastMCP server factory exposing 11 paper-library tools for Claude."""
+"""FastMCP server factory exposing 7 paper-library tools for Claude."""
 
 from __future__ import annotations
 
@@ -11,12 +11,7 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 from ..config import CHROMA_PATH, DATA_DIR, EMBEDDING_MODEL, MCP_TOKEN, SQLITE_PATH, TEXT_DIR
 from ..graph.db import init_db
 from ..graph.queries import (
-    get_citations,
-    get_citation_graph,
-    get_common_references,
-    get_most_cited,
     get_paper,
-    get_references,
     get_tags,
     list_papers as _list_papers,
     search_fulltext as _search_fulltext,
@@ -134,50 +129,6 @@ def create_app() -> FastMCP:
             return f"Text file not found for paper #{paper_id}"
 
         return text_path.read_text(encoding="utf-8")
-
-    @app.tool()
-    def get_paper_citations(paper_id: int) -> list[dict]:
-        """Get papers that cite this paper (incoming citations)."""
-        rows = get_citations(db, paper_id)
-        return [
-            {"id": p["id"], "title": p["title"], "year": p.get("year"), "arxiv_id": p.get("arxiv_id", "")}
-            for p in rows
-        ]
-
-    @app.tool()
-    def get_paper_references(paper_id: int) -> list[dict]:
-        """Get papers that this paper references (outgoing citations)."""
-        rows = get_references(db, paper_id)
-        return [
-            {"id": p["id"], "title": p["title"], "year": p.get("year"), "arxiv_id": p.get("arxiv_id", "")}
-            for p in rows
-        ]
-
-    @app.tool()
-    def get_citation_network(paper_id: int, depth: int = 1) -> dict:
-        """Get the citation graph around a paper.
-
-        Returns center paper, all connected nodes, and directed edges.
-        """
-        depth = max(1, min(depth, 3))
-        graph = get_citation_graph(db, paper_id, depth=depth)
-        return {
-            "center": {"id": graph["center"]["id"], "title": graph["center"]["title"]} if graph["center"] else None,
-            "nodes": [{"id": n["id"], "title": n["title"], "year": n.get("year")} for n in graph["nodes"]],
-            "edges": graph["edges"],
-        }
-
-    @app.tool()
-    def find_common_references(paper_id_a: int, paper_id_b: int) -> list[dict]:
-        """Find papers cited by both paper A and paper B.
-
-        Useful for discovering shared intellectual foundations.
-        """
-        rows = get_common_references(db, paper_id_a, paper_id_b)
-        return [
-            {"id": p["id"], "title": p["title"], "year": p.get("year"), "arxiv_id": p.get("arxiv_id", "")}
-            for p in rows
-        ]
 
     @app.tool()
     def keyword_search(query: str, limit: int = 20) -> list[dict]:

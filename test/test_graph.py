@@ -1,4 +1,4 @@
-"""Tests for citation graph queries with a pre-populated 4-paper fixture."""
+"""Tests for paper queries with a pre-populated 4-paper fixture."""
 
 import json
 
@@ -8,16 +8,10 @@ from psi_chat.graph.queries import (
     get_paper,
     find_paper,
     list_papers,
-    get_citations,
-    get_references,
-    get_citation_graph,
-    get_common_references,
-    get_most_cited,
     add_tag,
     remove_tag,
     get_tags,
     search_fulltext,
-    get_all_citation_edges,
 )
 
 
@@ -33,10 +27,6 @@ def populated_db(db):
         "INSERT INTO papers (id, s2_id, arxiv_id, doi, title, authors, abstract, year) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         papers,
-    )
-    edges = [(1, 3), (1, 4), (2, 3), (2, 4)]
-    db.executemany(
-        "INSERT INTO citations (citing_paper_id, cited_paper_id) VALUES (?, ?)", edges
     )
     db.commit()
     return db
@@ -70,41 +60,6 @@ def test_list_papers(populated_db):
 
     papers_2022 = list_papers(populated_db, year=2022)
     assert len(papers_2022) == 2
-
-
-def test_get_citations(populated_db):
-    citing = get_citations(populated_db, 3)
-    ids = {p["id"] for p in citing}
-    assert ids == {1, 2}
-
-
-def test_get_references(populated_db):
-    refs = get_references(populated_db, 1)
-    ids = {p["id"] for p in refs}
-    assert ids == {3, 4}
-
-
-def test_get_citation_graph(populated_db):
-    graph = get_citation_graph(populated_db, 1, depth=1)
-    assert graph["center"]["id"] == 1
-    node_ids = {n["id"] for n in graph["nodes"]}
-    assert 3 in node_ids
-    assert 4 in node_ids
-    assert len(graph["edges"]) > 0
-
-
-def test_get_common_references(populated_db):
-    common = get_common_references(populated_db, 1, 2)
-    ids = {p["id"] for p in common}
-    assert ids == {3, 4}
-
-
-def test_get_most_cited(populated_db):
-    top = get_most_cited(populated_db, limit=2)
-    assert len(top) == 2
-    ids = {p["id"] for p in top}
-    assert 3 in ids
-    assert 4 in ids
 
 
 # --- Tag tests ---
@@ -221,22 +176,6 @@ def test_search_fulltext_snippet_markers(populated_db):
     snippet = results[0]["snippet"]
     assert ">>>" in snippet
     assert "<<<" in snippet
-
-
-# --- Citation edge export tests ---
-
-
-def test_get_all_citation_edges(populated_db):
-    data = get_all_citation_edges(populated_db)
-    assert len(data["edges"]) == 4
-    node_ids = {n["id"] for n in data["nodes"]}
-    assert node_ids == {1, 2, 3, 4}
-
-
-def test_get_all_citation_edges_empty(db):
-    data = get_all_citation_edges(db)
-    assert data["nodes"] == []
-    assert data["edges"] == []
 
 
 @pytest.mark.parametrize(

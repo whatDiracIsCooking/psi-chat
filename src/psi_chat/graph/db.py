@@ -21,3 +21,10 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     conn = get_connection(db_path)
     conn.executescript(SCHEMA_DDL)
     return conn
+
+
+def has_citations_table(conn: sqlite3.Connection) -> bool:
+    """Whether this database still has the table used by the removed citation graph."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'citations'"
+    ).fetchone() is not None
