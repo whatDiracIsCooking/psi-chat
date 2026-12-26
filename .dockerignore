@@ -1,0 +1,15 @@
+.venv/
+.git/
+.env
+data/
+raw_pdf/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.vscode/
+.idea/
+*.swp
+*.swo

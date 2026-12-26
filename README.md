@@ -1,0 +1,143 @@
+# psi-chat
+
+Download, manage, and chat with scientific papers. Dockerized CLI + MCP server for RAG search over a local paper library.
+
+## Quick start
+
+```bash
+docker compose build
+docker compose up -d          # start MCP server on :8321
+
+# add papers
+docker compose run --rm psi add arxiv:2301.00774
+docker compose run --rm psi import-local /raw_pdf   # bulk import local PDFs
+
+# search
+docker compose run --rm psi search "Gaussian integrals"
+
+# list library
+docker compose run --rm psi papers list
+```
+
+## Architecture
+
+```
+raw_pdf/           local PDFs to import
+data/              persistent volume (SQLite, ChromaDB, PDFs, extracted text)
+src/psi_chat/
+  downloader/      arXiv, Semantic Scholar, Unpaywall backends
+  graph/           SQLite schema + citation graph queries
+  ingest/          PDF→text (pymupdf + Tesseract OCR fallback), chunking, embedding (sentence-transformers)
+  mcp_server/      FastMCP server exposing 11 tools for Claude
+  export.py        BibTeX and DOT graph export
+  cli.py           click CLI
+```
+
+## CLI reference
+
+```
+psi add <identifier>                   # download + ingest from arXiv/S2/Unpaywall
+    identifiers: arxiv:ID, doi:DOI, s2:ID, or bare arXiv ID / DOI
+    --no-ingest                        # skip auto-ingest
+    --hydrate                          # fetch citation graph from Semantic Scholar
+    --from-file <path>                 # add multiple papers from a file (one ID per line)
+
+psi import-local <path>               # import a local PDF or directory of PDFs
+    --no-ingest                        # skip auto-ingest
+    --no-link                          # skip Semantic Scholar title lookup
+                                       # (recommended for bulk imports without S2_API_KEY;
+                                       #  run 'psi papers link-all' afterwards)
+    titles come from PDF metadata, else the largest-font text on page 1
+    auto-links to Semantic Scholar by title when possible
+    .txt companion files override PDF text extraction
+
+psi sync <source_dir>                 # copy new PDFs from source into raw_pdf + import
+    --raw-pdf DIR                      # target directory (default: raw_pdf)
+    --no-ingest                        # skip auto-ingest
+    also copies companion .txt files
+
+psi papers list [--year YEAR]          # list papers
+    --tag TAG                          # filter by tag
+psi papers show <id>                   # detailed metadata (includes tags)
+psi papers remove <id>                 # delete paper + embeddings
+psi papers link <id> <identifier>      # link to S2 by arxiv:ID, doi:DOI, or s2:ID
+    --hydrate                          # auto-fetch citations after linking
+psi papers link-all [--hydrate]        # bulk-link all unlinked papers via S2 title search
+psi papers export [--format bibtex]    # export library as BibTeX
+    --paper-id ID                      # export a single paper
+psi papers tag <id> <tag>              # add a tag
+psi papers untag <id> <tag>            # remove a tag
+psi papers update <id>                 # re-fetch metadata from Semantic Scholar
+psi papers related <id> [--top-k N]    # find similar papers via embedding similarity
+
+psi search <query> [--top-k N]        # RAG search across all papers
+    --paper-id ID                      # restrict to one paper
+    --mode semantic|keyword            # search mode (default: semantic)
+
+psi ingest paper <id>                  # ingest a specific paper
+    --force                            # re-extract and re-embed even if already ingested
+psi ingest all                         # ingest all pending
+
+psi citations hydrate <id> [--depth N] # fetch citations from Semantic Scholar
+psi citations hydrate-all              # bulk-fetch citations for all linked papers
+psi citations show <id>                # show citing/referenced papers
+psi citations common <id_a> <id_b>     # shared references between two papers
+psi citations export [--format dot]    # export citation graph as Graphviz DOT
+    --paper-id ID [--depth N]          # center on a paper
+
+psi serve [--transport stdio|streamable-http] [--port 8321]
+```
+
+## MCP tools
+
+The server exposes 11 tools for Claude:
+
+| Tool | Description |
+|------|-------------|
+| `search_papers` | RAG search across all papers |
+| `search_paper` | search within a specific paper |
+| `keyword_search` | full-text keyword search (FTS5) |
+| `list_papers` | browse library (filter by year, tag) |
+| `get_paper_details` | full metadata + abstract + tags |
+| `get_paper_text` | full extracted text |
+| `get_paper_citations` | papers that cite this paper |
+| `get_paper_references` | papers this paper cites |
+| `get_citation_network` | subgraph around a paper |
+| `find_common_references` | shared citations between two papers |
+| `get_related_papers` | find similar papers via embeddings |
+
+Connect via `.mcp.json` (already configured for `http://localhost:8321/mcp`).
+
+If `PSI_MCP_TOKEN` is set, HTTP clients must send it. Export the variable in the shell
+that starts Claude Code and add this to the `psi` entry in `.mcp.json`:
+
+```json
+"headers": { "Authorization": "Bearer ${PSI_MCP_TOKEN}" }
+```
+
+## Environment variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PSI_DATA_DIR` | `/data` (Docker) / `./data` (local) | data directory |
+| `S2_API_KEY` | | Semantic Scholar API key (optional, increases rate limits) |
+| `UNPAYWALL_EMAIL` | | email for Unpaywall API (required for OA PDF lookup) |
+| `PSI_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | sentence-transformers model |
+| `PSI_MCP_PORT` | `8321` | MCP server port |
+| `PSI_MCP_TOKEN` | | bearer token for MCP server auth (optional) |
+| `PSI_MAX_PDF_MB` | `100` | max PDF download size in MB |
+
+## Setup
+
+```bash
+cp .env.example .env   # edit with your API keys
+```
+
+## Development
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest test/
+```
+# psi-chat

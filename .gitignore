@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Data (user-local, reconstructed by running the tool)
+data/
+
+# Raw PDFs (user must populate; contents are gitignored)
+raw_pdf/*
+!raw_pdf/.gitkeep
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment
+.env
+!.env.example
+
+# Claude Code (machine-local)
+.claude/settings.local.json
+.claude/*.lock

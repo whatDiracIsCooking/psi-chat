@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "psi-chat"
+version = "0.1.0"
+description = "Download, manage, and chat with scientific papers"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "pymupdf>=1.24",
+    "chromadb>=1.0",
+    "sentence-transformers>=3.0",
+    "click>=8.1",
+    "fastmcp>=4.0",
+    "defusedxml>=0.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "respx>=0.22",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+psi = "psi_chat.cli:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+asyncio_mode = "auto"
