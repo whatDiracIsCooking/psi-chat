@@ -140,3 +140,51 @@ def test_chunk_text_long_paragraph():
     text = "Word " * 500
     chunks = chunk_text(text.strip(), chunk_size=200, overlap=50, min_chunk=10)
     assert len(chunks) > 1
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "<table>" + "<tr><td>1.0 a.</td><td>2.0 b.</td></tr>" * 50 + "</table>",
+        "| a | b |\n| --- | --- |\n" + "\n".join("| 1.0 x. | 2.0 y. |" for _ in range(80)),
+    ],
+)
+def test_chunk_text_keeps_table_whole_with_caption(table):
+    text = "\n\n".join(["Some prose. " * 40, "Table 3. Peak memory.", table, "More prose. " * 40])
+    chunks = chunk_text(text)
+    assert "Table 3. Peak memory.\n\n" + table in chunks
+
+
+def test_chunk_text_keeps_display_equation_whole():
+    equation = "$$\n" + r"\text{a. b} + x_{1} " * 80 + "\n\\tag{2.1}\n$$"
+    chunks = chunk_text("Before the equation we have some prose here, enough to keep.\n\n" + equation)
+    assert equation in chunks
+
+
+class TestEmbeddingText:
+    def test_plain_text_is_unchanged(self):
+        from psi_chat.ingest.embed import embedding_text
+
+        for text in ("Two  lines\nof ordinary text, x_i.", "It costs $5  here and $6  there."):
+            assert embedding_text(text) == text
+
+    def test_drops_equations_and_keeps_prose(self):
+        from psi_chat.ingest.embed import embedding_text
+
+        chunk = (
+            "The spin orbital $\\chi_{i}(\\mathbf{x})$ is an eigenfunction of the operator\n\n"
+            "$$\nh \\chi = \\varepsilon \\chi \\tag{2.29}\n$$\n\nas before."
+        )
+        expected = "The spin orbital chi i ( x ) is an eigenfunction of the operator as before."
+        assert embedding_text(chunk) == expected
+
+    def test_equation_alone_keeps_its_symbols(self):
+        from psi_chat.ingest.embed import embedding_text
+
+        assert embedding_text("$$\n\\alpha + \\beta\n$$") == "alpha + beta"
+
+    def test_table_keeps_cell_text(self):
+        from psi_chat.ingest.embed import embedding_text
+
+        chunk = "Table 1. Peak memory usage of each variant we tested\n\n<table><tr><td>taxol</td></tr></table>"
+        assert embedding_text(chunk) == "Table 1. Peak memory usage of each variant we tested taxol"

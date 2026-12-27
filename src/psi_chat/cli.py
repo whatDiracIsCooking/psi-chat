@@ -22,6 +22,7 @@ from .config import (
     safe_filename,
 )
 from .graph.db import has_citations_table, init_db
+from .ingest.mineru import TIERS as MINERU_TIERS
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -36,7 +37,8 @@ log = logging.getLogger(__name__)
 def cli(ctx):
     """psi-chat: download, manage, and chat with scientific papers."""
     ctx.ensure_object(dict)
-    ctx.obj["db"] = init_db(SQLITE_PATH)
+    if ctx.invoked_subcommand != "convert":  # runs on the host, away from the library
+        ctx.obj["db"] = init_db(SQLITE_PATH)
 
 
 class _SkipLink(Exception):
@@ -434,17 +436,84 @@ def import_local(ctx, path, ingest, link):
     click.echo("Done.")
 
 
+@cli.command()
+@click.argument(
+    "pdfs", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
+@click.option(
+    "--tier",
+    type=click.Choice(MINERU_TIERS),
+    default="standard",
+    help="MinerU quality tier. 'basic' is faster but makes plausible-looking formula errors.",
+)
+@click.option("--force", is_flag=True, help="Overwrite an existing .txt file.")
+def convert(pdfs, tier, force):
+    """Convert PDFs to text with LaTeX equations, using MinerU.
+
+    Writes a .txt next to each PDF. 'psi import-local' picks it up for a new paper;
+    for one already in the library use 'psi ingest paper ID --text-file FILE'.
+    Runs on the host, not in Docker, and needs MinerU installed there.
+    """
+    from .ingest.mineru import MinerUError, convert_pdf
+
+    failed = False
+    for pdf in pdfs:
+        dest = pdf.with_suffix(".txt")
+        if dest.exists() and not force:
+            click.echo(f"Skipping {pdf.name}: {dest.name} exists (use --force to overwrite)")
+            continue
+        click.echo(f"Converting {pdf.name}...")
+        try:
+            text = convert_pdf(pdf, tier)
+        except MinerUError as e:
+            click.echo(str(e), err=True)
+            failed = True
+            continue
+        dest.write_text(text, encoding="utf-8")
+        click.echo(f"Wrote {dest} ({len(text)} characters)")
+    if failed:
+        raise SystemExit(1)
+
+
 @cli.group()
 def ingest():
     """Ingest pipeline commands."""
     pass
 
 
+def _clear_ingested(db, paper_id: int) -> None:
+    """Delete a paper's extracted text, embeddings and keyword index."""
+    text_path = TEXT_DIR / f"{paper_id}.txt"
+    if text_path.exists():
+        text_path.unlink()
+
+    try:
+        from .ingest.embed import get_chroma_client
+
+        client = get_chroma_client(CHROMA_PATH)
+        collection = client.get_collection("papers")
+        existing = collection.get(where={"paper_id": paper_id})
+        if existing["ids"]:
+            collection.delete(ids=existing["ids"])
+    except Exception:
+        pass
+
+    db.execute("DELETE FROM papers_fts WHERE rowid = ?", (paper_id,))
+    db.execute("UPDATE papers SET ingested=0 WHERE id=?", (paper_id,))
+    db.commit()
+    click.echo(f"Cleared existing data for paper #{paper_id}")
+
+
 @ingest.command("paper")
 @click.argument("paper_id", type=int)
 @click.option("--force", is_flag=True, help="Re-extract and re-embed even if already ingested.")
+@click.option(
+    "--text-file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Replace the paper's text with this file, e.g. one written by 'psi convert'.",
+)
 @click.pass_context
-def ingest_paper_cmd(ctx, paper_id, force):
+def ingest_paper_cmd(ctx, paper_id, force, text_file):
     """Ingest a specific paper by ID."""
     from .ingest.pipeline import ingest_paper as _ingest_paper
 
@@ -457,26 +526,23 @@ def ingest_paper_cmd(ctx, paper_id, force):
         click.echo(f"Paper #{paper_id} has no PDF.", err=True)
         raise SystemExit(1)
 
-    if force:
-        text_path = TEXT_DIR / f"{paper_id}.txt"
-        if text_path.exists():
-            text_path.unlink()
-
+    # Read the new text before clearing the old, so a bad file loses nothing.
+    new_text = None
+    if text_file:
         try:
-            from .ingest.embed import get_chroma_client
+            new_text = text_file.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            click.echo(f"{text_file} is not UTF-8 text.", err=True)
+            raise SystemExit(1)
+        if not new_text.strip():
+            click.echo(f"{text_file} is empty.", err=True)
+            raise SystemExit(1)
 
-            client = get_chroma_client(CHROMA_PATH)
-            collection = client.get_collection("papers")
-            existing = collection.get(where={"paper_id": paper_id})
-            if existing["ids"]:
-                collection.delete(ids=existing["ids"])
-        except Exception:
-            pass
-
-        db.execute("DELETE FROM papers_fts WHERE rowid = ?", (paper_id,))
-        db.execute("UPDATE papers SET ingested=0 WHERE id=?", (paper_id,))
-        db.commit()
-        click.echo(f"Cleared existing data for paper #{paper_id}")
+    if force or new_text is not None:
+        _clear_ingested(db, paper_id)
+    if new_text is not None:
+        TEXT_DIR.mkdir(parents=True, exist_ok=True)
+        (TEXT_DIR / f"{paper_id}.txt").write_text(new_text, encoding="utf-8")
 
     pdf_path = Path(row["pdf_path"])
     if not pdf_path.is_absolute():

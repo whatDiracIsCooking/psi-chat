@@ -11,6 +11,7 @@ Test suite for psi-chat. Uses pytest with pytest-asyncio for async test and resp
 | `test_config.py` | Configuration constants and `safe_filename()`. |
 | `test_downloader.py` | arXiv, Semantic Scholar (including title search), and Unpaywall backends with mocked HTTP via respx. Identifier validation and download size limits. |
 | `test_ingest.py` | PDF text extraction (pymupdf fixture), OCR fallback, user-supplied `.txt` override, chunking strategies, edge cases. |
+| `test_mineru.py` | MinerU output cleanup, `psi convert` with a stand-in program, and `psi ingest paper --text-file`. |
 | `test_identify.py` | arXiv ID and DOI detection, title matching, supplements, and how import, `add` and `link-all` use them (duplicates, wrong identifiers). |
 | `test_graph.py` | Paper queries, tags, FTS5 full-text search. |
 | `test_export.py` | BibTeX formatting. |

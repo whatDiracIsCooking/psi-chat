@@ -10,6 +10,7 @@ PDF-to-vector pipeline: extract text, chunk, embed, and store in ChromaDB.
 | `identify.py` | Identifies a PDF: content hash, the arXiv ID or DOI printed on its first two pages, title matching, and supplement detection. |
 | `chunk.py` | Text chunking with paragraph-first splitting, sentence-boundary fallback, and character-based fallback for text without punctuation. |
 | `embed.py` | Embedding via sentence-transformers (`all-MiniLM-L6-v2`) and storage in a ChromaDB `"papers"` collection. Also provides `search()` for RAG queries. |
+| `mineru.py` | Optional PDF-to-Markdown conversion through MinerU's command line, for `psi convert`. Cleans the output for indexing: images become `[image]`, bold marks and spare spaces in LaTeX are dropped. |
 | `pipeline.py` | Orchestrator: `ingest_paper()` runs extract -> chunk -> embed for one paper (skips extraction if a user-supplied `.txt` already exists). `ingest_all_pending()` processes all un-ingested papers in the database. |
 
 ## Text extraction
@@ -24,7 +25,14 @@ PDF-to-vector pipeline: extract text, chunk, embed, and store in ChromaDB.
 1. Split on double-newlines (paragraph boundaries)
 2. If a paragraph exceeds `chunk_size`, split on sentence boundaries (`.!?` followed by whitespace)
 3. If no sentence boundaries exist, fall back to fixed-width character slicing
-4. Overlap of 200 chars between chunks; chunks < 50 chars are dropped
+4. Tables and display equations are never split, so their chunks can exceed `chunk_size`; a table stays with the caption above it
+5. Overlap of 200 chars between chunks; chunks < 50 chars are dropped
+
+## Embedding equations
+
+Chunks with LaTeX or HTML tables are embedded as plain prose (`embedding_text()`), because
+the default model reads only 256 tokens and equations would crowd out the words. The stored
+chunk, which search returns, keeps its equations.
 
 ## ChromaDB layout
 
