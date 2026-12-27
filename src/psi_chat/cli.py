@@ -113,16 +113,17 @@ def _library_dest(pdf: Path, sha256: str) -> Path:
 def _lookup_s2(title: str, ids: dict, pages: list[str]) -> tuple[dict | None, bool]:
     """Look a PDF up on Semantic Scholar by identifier, then by title.
 
-    A result is used only if its title matches the PDF. Returns (match, wrong_id), where
+    A result is used only if its title matches the PDF. One found by title must also have
+    an author named in the PDF, since a book review carries the book's title. Returns (match, wrong_id), where
     wrong_id means the identifiers belong to some other paper.
     """
     from .downloader.semantic_scholar import fetch_s2_paper, search_s2_by_title
-    from .ingest.identify import title_matches
+    from .ingest.identify import author_matches, title_matches
 
     def matches(result):
         if not result or not result.get("s2_id"):
             return False
-        return not "".join(pages).strip() or title_matches(result.get("title"), title, pages)
+        return title_matches(result.get("title"), title, pages)
 
     wrong_id = False
     for prefix, value in (("arxiv", ids["arxiv_id"]), ("DOI", ids["doi"])):
@@ -134,7 +135,9 @@ def _lookup_s2(title: str, ids: dict, pages: list[str]) -> tuple[dict | None, bo
         wrong_id = wrong_id or bool(result)
 
     result = asyncio.run(search_s2_by_title(title, api_key=S2_API_KEY))
-    return (result if matches(result) else None), wrong_id
+    if matches(result) and author_matches(result.get("authors") or [], pages):
+        return result, wrong_id
+    return None, wrong_id
 
 
 def _add_single(db, identifier, do_ingest):

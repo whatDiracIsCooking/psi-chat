@@ -141,6 +141,13 @@ def test_import_rejects_wrong_title_search_hit(lib, s2, tmp_path):
     assert rows(lib)[0]["s2_id"] is None
 
 
+@pytest.mark.parametrize(("printed", "linked"), [("Ada Author", "s2a"), ("Bo Other", None)])
+def test_title_search_hit_needs_a_printed_author(lib, s2, tmp_path, printed, linked):
+    s2[1].return_value = s2_paper()  # e.g. a review of a book, under the book's title
+    import_pdf(make_pdf(tmp_path / "a.pdf", note="none", body=printed))
+    assert rows(lib)[0]["s2_id"] == linked
+
+
 def test_supplement_is_kept_but_not_linked(lib, s2, tmp_path):
     import_pdf(make_pdf(tmp_path / "a.pdf"), "--no-link")
     out = import_pdf(make_pdf(tmp_path / "a_si.pdf", title=f"Supporting Information: {TITLE}"))
