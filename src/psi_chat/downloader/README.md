@@ -7,7 +7,7 @@ Async backends for fetching paper metadata and PDFs from external APIs.
 | File | Description |
 |------|-------------|
 | `arxiv.py` | arXiv Atom API for metadata + direct PDF download. 3s rate limit between requests. |
-| `semantic_scholar.py` | Semantic Scholar Graph API for metadata, citation data, and title-based paper search. Exponential backoff on 429s. |
+| `semantic_scholar.py` | Semantic Scholar Graph API for metadata and title-based paper search. Exponential backoff on 429s. |
 | `unpaywall.py` | Unpaywall API for open-access PDF lookup by DOI. |
 | `resolve.py` | Unified entry point: parses identifier prefixes (`arxiv:`, `doi:`, `s2:`), validates format, resolves metadata via S2 with arXiv fallback, downloads PDF via arXiv > Unpaywall > skip. |
 | `http_utils.py` | Streaming download helper with configurable size limit. |

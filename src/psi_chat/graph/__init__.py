@@ -1,1 +1,1 @@
-"""SQLite-backed paper metadata store and citation graph."""
+"""SQLite-backed paper metadata store."""

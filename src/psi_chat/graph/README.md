@@ -1,20 +1,19 @@
 # graph
 
-SQLite-backed paper metadata store and citation graph.
+SQLite-backed paper metadata store.
 
 ## Modules
 
 | File | Description |
 |------|-------------|
-| `schema.py` | DDL for `papers` and `citations` tables, with indexes on `arxiv_id`, `doi`, `s2_id`. |
+| `schema.py` | DDL for `papers`, `tags` and full-text tables, with indexes on `arxiv_id`, `doi`, `s2_id`. |
 | `db.py` | Connection factory with WAL mode and `check_same_thread=False` for MCP threading. |
-| `queries.py` | Read queries: lookup, search, list, citation/reference traversal, graph expansion, common references. |
-| `citations.py` | Citation hydration via Semantic Scholar: BFS traversal, stub upsert for discovered papers, edge insertion. |
+| `queries.py` | Queries: lookup, list, tags, full-text search, and cleanup of old citation data. |
 
 ## Schema
 
 - **papers**: `id` (auto-increment PK), `s2_id` (UNIQUE, nullable), `arxiv_id`, `doi`, `title`, `authors` (JSON array), `abstract`, `year`, `pdf_path`, `text_path`, `source`, `added_at`, `ingested` flag.
-- **citations**: `(citing_paper_id, cited_paper_id)` composite PK, both FK to `papers.id`.
+- **tags**: `(paper_id, tag)` composite PK, `paper_id` FK to `papers.id`.
 
 ## Notes
 

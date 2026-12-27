@@ -1,4 +1,4 @@
-"""Export paper metadata to BibTeX and other formats."""
+"""Export paper metadata to BibTeX."""
 
 from __future__ import annotations
 
@@ -80,21 +80,3 @@ def to_bibtex(papers: list[dict]) -> str:
         entries.append("\n".join(lines))
 
     return "\n\n".join(entries) + "\n" if entries else ""
-
-
-def to_dot(nodes: list[dict], edges: list[dict]) -> str:
-    """Convert citation graph nodes and edges to Graphviz DOT format."""
-    lines = ["digraph citations {", "  node [shape=box];"]
-
-    for node in nodes:
-        title = (node.get("title") or "?").replace('"', '\\"')
-        if len(title) > 60:
-            title = title[:57] + "..."
-        year = node.get("year") or "?"
-        lines.append(f'  {node["id"]} [label="{title} ({year})"];')
-
-    for edge in edges:
-        lines.append(f"  {edge['from']} -> {edge['to']};")
-
-    lines.append("}")
-    return "\n".join(lines) + "\n"

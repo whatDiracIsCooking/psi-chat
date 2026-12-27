@@ -1,4 +1,4 @@
-"""Read queries for paper lookup, listing, citation graph traversal, tags, and FTS5 search."""
+"""Queries for paper lookup, listing, tags, and FTS5 search."""
 
 from __future__ import annotations
 
@@ -90,93 +90,6 @@ def list_papers(
     return [_row_to_dict(r) for r in rows]
 
 
-def get_citations(conn: sqlite3.Connection, paper_id: int) -> list[dict]:
-    """Return papers that cite the given paper (incoming citations)."""
-    rows = conn.execute(
-        "SELECT p.* FROM papers p "
-        "JOIN citations c ON p.id = c.citing_paper_id "
-        "WHERE c.cited_paper_id = ?",
-        (paper_id,),
-    ).fetchall()
-    return [_row_to_dict(r) for r in rows]
-
-
-def get_references(conn: sqlite3.Connection, paper_id: int) -> list[dict]:
-    """Return papers that the given paper cites (outgoing references)."""
-    rows = conn.execute(
-        "SELECT p.* FROM papers p "
-        "JOIN citations c ON p.id = c.cited_paper_id "
-        "WHERE c.citing_paper_id = ?",
-        (paper_id,),
-    ).fetchall()
-    return [_row_to_dict(r) for r in rows]
-
-
-def get_citation_graph(
-    conn: sqlite3.Connection, paper_id: int, depth: int = 1
-) -> dict:
-    """BFS-expand the citation graph around a paper to the given depth."""
-    center = get_paper(conn, paper_id)
-    if not center:
-        return {"center": None, "nodes": [], "edges": []}
-
-    visited = {paper_id}
-    nodes = [center]
-    edges = []
-    frontier = [paper_id]
-
-    for _ in range(depth):
-        next_frontier = []
-        for pid in frontier:
-            for citing in get_citations(conn, pid):
-                edges.append({"from": citing["id"], "to": pid})
-                if citing["id"] not in visited:
-                    visited.add(citing["id"])
-                    nodes.append(citing)
-                    next_frontier.append(citing["id"])
-            for ref in get_references(conn, pid):
-                edges.append({"from": pid, "to": ref["id"]})
-                if ref["id"] not in visited:
-                    visited.add(ref["id"])
-                    nodes.append(ref)
-                    next_frontier.append(ref["id"])
-        frontier = next_frontier
-
-    return {"center": center, "nodes": nodes, "edges": edges}
-
-
-def get_common_references(
-    conn: sqlite3.Connection, paper_id_a: int, paper_id_b: int
-) -> list[dict]:
-    """Find papers cited by both paper A and paper B."""
-    rows = conn.execute(
-        "SELECT p.* FROM papers p "
-        "WHERE p.id IN ("
-        "  SELECT c1.cited_paper_id FROM citations c1 "
-        "  WHERE c1.citing_paper_id = ? "
-        "  INTERSECT "
-        "  SELECT c2.cited_paper_id FROM citations c2 "
-        "  WHERE c2.citing_paper_id = ?"
-        ")",
-        (paper_id_a, paper_id_b),
-    ).fetchall()
-    return [_row_to_dict(r) for r in rows]
-
-
-def get_most_cited(conn: sqlite3.Connection, limit: int = 10) -> list[dict]:
-    """Return the most-cited papers in the local graph, ranked by citation count."""
-    rows = conn.execute(
-        "SELECT p.*, COUNT(c.citing_paper_id) as local_citation_count "
-        "FROM papers p "
-        "JOIN citations c ON p.id = c.cited_paper_id "
-        "GROUP BY p.id "
-        "ORDER BY local_citation_count DESC "
-        "LIMIT ?",
-        (limit,),
-    ).fetchall()
-    return [_row_to_dict(r) for r in rows]
-
-
 def add_tag(conn: sqlite3.Connection, paper_id: int, tag: str) -> None:
     """Add a tag to a paper. No-op if already tagged."""
     conn.execute(
@@ -250,17 +163,27 @@ def search_fulltext(
     return [_row_to_dict(r) for r in rows]
 
 
-def get_all_citation_edges(conn: sqlite3.Connection) -> dict:
-    """Return all papers and citation edges for graph export."""
-    paper_rows = conn.execute(
-        "SELECT DISTINCT p.id, p.title, p.year FROM papers p "
-        "WHERE p.id IN (SELECT citing_paper_id FROM citations UNION SELECT cited_paper_id FROM citations)"
-    ).fetchall()
-    nodes = [{"id": r["id"], "title": r["title"], "year": r["year"]} for r in paper_rows]
+_CITATION_STUBS = (
+    "FROM papers WHERE source = 'stub' AND COALESCE(ingested, 0) = 0 "
+    "AND pdf_path IS NULL AND text_path IS NULL "
+    "AND id NOT IN (SELECT paper_id FROM tags)"
+)
 
-    edge_rows = conn.execute(
-        "SELECT citing_paper_id, cited_paper_id FROM citations"
-    ).fetchall()
-    edges = [{"from": r["citing_paper_id"], "to": r["cited_paper_id"]} for r in edge_rows]
 
-    return {"nodes": nodes, "edges": edges}
+def list_citation_stubs(conn: sqlite3.Connection) -> list[dict]:
+    """Return placeholder papers that only the removed citation graph created."""
+    rows = conn.execute(f"SELECT id, title {_CITATION_STUBS} ORDER BY id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_citation_leftovers(conn: sqlite3.Connection) -> int:
+    """Drop the old citations table and its placeholder papers in one transaction."""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DROP TABLE IF EXISTS citations")
+        removed = conn.execute(f"DELETE {_CITATION_STUBS}").rowcount
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return removed

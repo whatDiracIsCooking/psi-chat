@@ -6,7 +6,7 @@ FastMCP server exposing the paper library to Claude via the Model Context Protoc
 
 | File | Description |
 |------|-------------|
-| `server.py` | `create_app()` factory returning a FastMCP instance with 9 registered tools. |
+| `server.py` | `create_app()` factory returning a FastMCP instance with 7 registered tools. |
 
 ## Tools
 
@@ -14,13 +14,11 @@ FastMCP server exposing the paper library to Claude via the Model Context Protoc
 |------|-------------|
 | `search_papers` | RAG search across all papers |
 | `search_paper` | Search within a specific paper |
+| `keyword_search` | Full-text keyword search (FTS5) |
 | `list_papers` | Browse library with optional year filter |
 | `get_paper_details` | Full metadata including abstract |
 | `get_paper_text` | Full extracted text of a paper |
-| `get_paper_citations` | Papers that cite this paper |
-| `get_paper_references` | Papers this paper cites |
-| `get_citation_network` | Citation subgraph around a paper |
-| `find_common_references` | Shared references between two papers |
+| `get_related_papers` | Find similar papers via embeddings |
 
 ## Transport
 

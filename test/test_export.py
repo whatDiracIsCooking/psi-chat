@@ -1,6 +1,6 @@
-"""Tests for BibTeX and DOT export functions."""
+"""Tests for BibTeX export."""
 
-from psi_chat.export import to_bibtex, to_dot
+from psi_chat.export import to_bibtex
 
 
 class TestToBibtex:
@@ -80,38 +80,3 @@ class TestToBibtex:
         assert bib.count("@") == 2
         assert "@article{a2020," in bib
         assert "@misc{b2021," in bib
-
-
-class TestToDot:
-    def test_basic_graph(self):
-        nodes = [
-            {"id": 1, "title": "Paper A", "year": 2023},
-            {"id": 2, "title": "Paper B", "year": 2022},
-        ]
-        edges = [{"from": 1, "to": 2}]
-        dot = to_dot(nodes, edges)
-        assert "digraph citations {" in dot
-        assert '1 [label="Paper A (2023)"]' in dot
-        assert '2 [label="Paper B (2022)"]' in dot
-        assert "1 -> 2;" in dot
-
-    def test_long_title_truncated(self):
-        nodes = [{"id": 1, "title": "A" * 100, "year": 2023}]
-        dot = to_dot(nodes, [])
-        assert "..." in dot
-        assert len([line for line in dot.split("\n") if "label" in line][0]) < 200
-
-    def test_empty_graph(self):
-        dot = to_dot([], [])
-        assert "digraph citations {" in dot
-        assert "}" in dot
-
-    def test_missing_year(self):
-        nodes = [{"id": 1, "title": "Paper", "year": None}]
-        dot = to_dot(nodes, [])
-        assert '1 [label="Paper (?)"]' in dot
-
-    def test_title_with_quotes_escaped(self):
-        nodes = [{"id": 1, "title": 'Say "hello"', "year": 2023}]
-        dot = to_dot(nodes, [])
-        assert '\\"hello\\"' in dot

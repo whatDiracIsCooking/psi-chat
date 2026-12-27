@@ -21,7 +21,7 @@ from .config import (
     UNPAYWALL_EMAIL,
     safe_filename,
 )
-from .graph.db import init_db
+from .graph.db import has_citations_table, init_db
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -54,7 +54,7 @@ def _read_id_file(path: str) -> list[str]:
     return ids
 
 
-def _add_single(db, identifier, do_ingest, hydrate):
+def _add_single(db, identifier, do_ingest):
     """Add a single paper by identifier. Returns (paper_id, title) or raises."""
     from .downloader.resolve import resolve_and_download
 
@@ -132,24 +132,13 @@ def _add_single(db, identifier, do_ingest, hydrate):
         db.commit()
         click.echo(f"  Ingested: {result['num_chunks']} chunks")
 
-    if hydrate:
-        from .graph.citations import hydrate_citations
-
-        stats = asyncio.run(hydrate_citations(db, paper_id, s2_api_key=S2_API_KEY))
-        click.echo(
-            f"  Citations: {stats['citations_added']} citing, "
-            f"{stats['references_added']} references, "
-            f"{stats['papers_discovered']} new papers"
-        )
-
 
 @cli.command()
 @click.argument("identifier", required=False)
 @click.option("--from-file", "id_file", type=click.Path(exists=True), help="File with one identifier per line.")
 @click.option("--ingest/--no-ingest", default=True, help="Auto-ingest after download.")
-@click.option("--hydrate/--no-hydrate", default=False, help="Auto-hydrate citations.")
 @click.pass_context
-def add(ctx, identifier, id_file, ingest, hydrate):
+def add(ctx, identifier, id_file, ingest):
     """Add a paper by identifier (arxiv:ID, doi:DOI, or s2:ID).
 
     Use --from-file to add multiple papers from a text file (one identifier per line).
@@ -165,7 +154,7 @@ def add(ctx, identifier, id_file, ingest, hydrate):
         if i > 0:
             click.echo("")
         try:
-            _add_single(db, ident, ingest, hydrate)
+            _add_single(db, ident, ingest)
         except Exception as e:
             click.echo(f"Error adding '{ident}': {e}", err=True)
             if len(identifiers) == 1:
@@ -311,10 +300,16 @@ def import_local(ctx, path, ingest, link):
                 )
                 db.commit()
                 click.echo(f"  Linked to S2: {s2_match['s2_id']}")
+            else:
+                click.echo("  No Semantic Scholar match; authors, year and DOI not filled in.")
         except _SkipLink:
             pass
         except Exception as e:
-            log.debug("S2 auto-lookup failed for '%s': %s", title, e)
+            click.echo(
+                f"  Semantic Scholar lookup failed ({e}). "
+                "Run 'psi papers link-all' later to retry.",
+                err=True,
+            )
 
         companion_txt = pdf.with_suffix(".txt")
         if companion_txt.exists():
@@ -548,7 +543,13 @@ def papers_remove(ctx, paper_id):
     except Exception:
         pass
 
-    db.execute("DELETE FROM citations WHERE citing_paper_id = ? OR cited_paper_id = ?", (paper_id, paper_id))
+    # Databases from before the citation graph was removed still have this table, and
+    # its foreign keys would block the delete.
+    if has_citations_table(db):
+        db.execute(
+            "DELETE FROM citations WHERE citing_paper_id = ? OR cited_paper_id = ?",
+            (paper_id, paper_id),
+        )
     db.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
     db.commit()
     click.echo(f"Removed paper #{paper_id}: {p['title']}")
@@ -557,9 +558,8 @@ def papers_remove(ctx, paper_id):
 @papers.command("link")
 @click.argument("paper_id", type=int)
 @click.argument("identifier")
-@click.option("--hydrate/--no-hydrate", default=False, help="Auto-hydrate citations after linking.")
 @click.pass_context
-def papers_link(ctx, paper_id, identifier, hydrate):
+def papers_link(ctx, paper_id, identifier):
     """Link a paper to an external identifier (arxiv:ID, doi:DOI, s2:ID)."""
     from .downloader.resolve import _parse_identifier, _validate_identifier
     from .downloader.semantic_scholar import fetch_s2_paper
@@ -610,21 +610,10 @@ def papers_link(ctx, paper_id, identifier, hydrate):
     click.echo(f"  arXiv:  {s2_data.get('arxiv_id') or 'N/A'}")
     click.echo(f"  DOI:    {s2_data.get('doi') or 'N/A'}")
 
-    if hydrate:
-        from .graph.citations import hydrate_citations
-
-        stats = asyncio.run(hydrate_citations(db, paper_id, s2_api_key=S2_API_KEY))
-        click.echo(
-            f"  Citations: {stats['citations_added']} citing, "
-            f"{stats['references_added']} references, "
-            f"{stats['papers_discovered']} new papers"
-        )
-
 
 @papers.command("link-all")
-@click.option("--hydrate/--no-hydrate", default=False, help="Auto-hydrate citations for each linked paper.")
 @click.pass_context
-def papers_link_all(ctx, hydrate):
+def papers_link_all(ctx):
     """Link all papers without an S2 ID by searching Semantic Scholar by title."""
     from .downloader.semantic_scholar import search_s2_by_title
 
@@ -676,17 +665,38 @@ def papers_link_all(ctx, hydrate):
         linked += 1
         click.echo(f"  #{row['id']}: linked — {match.get('title', '')[:60]}")
 
-        if hydrate:
-            from .graph.citations import hydrate_citations
-
-            stats = asyncio.run(hydrate_citations(db, row["id"], s2_api_key=S2_API_KEY))
-            click.echo(
-                f"    {stats['citations_added']} citing, "
-                f"{stats['references_added']} references, "
-                f"{stats['papers_discovered']} new papers"
-            )
-
     click.echo(f"Done. Linked {linked}/{len(rows)} papers.")
+
+
+@papers.command("cleanup-citations")
+@click.option("--yes", is_flag=True, help="Apply the cleanup. Without it, only report.")
+@click.pass_context
+def papers_cleanup_citations(ctx, yes):
+    """Delete data left over from the removed citation graph.
+
+    Removes placeholder papers that were only created as citation neighbours, and
+    drops the old citations table. Papers with a PDF, text or tags are kept.
+    """
+    from .graph.queries import delete_citation_leftovers, list_citation_stubs
+
+    db = ctx.obj["db"]
+    stubs = list_citation_stubs(db)
+    has_table = has_citations_table(db)
+    if not stubs and not has_table:
+        click.echo("Nothing to clean up.")
+        return
+
+    for p in stubs:
+        click.echo(f"  [{p['id']}] {(p['title'] or '')[:70]}")
+    click.echo(f"Placeholder papers: {len(stubs)}")
+    click.echo(f"Old citations table: {'present' if has_table else 'absent'}")
+
+    if not yes:
+        click.echo("Nothing deleted. Re-run with --yes to apply.")
+        return
+
+    removed = delete_citation_leftovers(db)
+    click.echo(f"Deleted {removed} placeholder papers and the old citations table.")
 
 
 @papers.command("export")
@@ -826,120 +836,6 @@ def papers_related(ctx, paper_id, top_k):
     click.echo(f"Papers related to #{paper_id}: {p['title'][:60]}\n")
     for i, r in enumerate(results, 1):
         click.echo(f"  {i}. [{r['paper_id']}] {r['title'][:60]} (score: {r['score']:.3f})")
-
-
-@cli.group()
-def citations():
-    """Citation graph commands."""
-    pass
-
-
-@citations.command("hydrate")
-@click.argument("paper_id", type=int)
-@click.option("--depth", default=1, help="Recursion depth for citation traversal.")
-@click.pass_context
-def citations_hydrate(ctx, paper_id, depth):
-    """Fetch citations for a paper from Semantic Scholar."""
-    from .graph.citations import hydrate_citations
-
-    db = ctx.obj["db"]
-    stats = asyncio.run(hydrate_citations(db, paper_id, s2_api_key=S2_API_KEY, depth=depth))
-    click.echo(
-        f"Citations: {stats['citations_added']} citing, "
-        f"{stats['references_added']} references, "
-        f"{stats['papers_discovered']} new papers discovered"
-    )
-
-
-@citations.command("hydrate-all")
-@click.pass_context
-def citations_hydrate_all(ctx):
-    """Fetch citations from Semantic Scholar for all papers that have an S2 ID but no citation edges."""
-    from .graph.citations import hydrate_all_pending
-
-    db = ctx.obj["db"]
-    stats = asyncio.run(hydrate_all_pending(db, s2_api_key=S2_API_KEY))
-    click.echo(
-        f"Done. {stats['citations_added']} citing, "
-        f"{stats['references_added']} references, "
-        f"{stats['papers_discovered']} new papers discovered"
-    )
-
-
-@citations.command("show")
-@click.argument("paper_id", type=int)
-@click.pass_context
-def citations_show(ctx, paper_id):
-    """Show citations and references for a paper."""
-    from .graph.queries import get_citations, get_paper, get_references
-
-    db = ctx.obj["db"]
-    p = get_paper(db, paper_id)
-    if not p:
-        click.echo(f"Paper #{paper_id} not found.", err=True)
-        raise SystemExit(1)
-
-    click.echo(f"Paper: {p['title']}\n")
-
-    citing = get_citations(db, paper_id)
-    click.echo(f"Cited by ({len(citing)}):")
-    for c in citing:
-        click.echo(f"  [{c['id']}] {c['title']} ({c.get('year', '?')})")
-
-    refs = get_references(db, paper_id)
-    click.echo(f"\nReferences ({len(refs)}):")
-    for r in refs:
-        click.echo(f"  [{r['id']}] {r['title']} ({r.get('year', '?')})")
-
-
-@citations.command("common")
-@click.argument("id_a", type=int)
-@click.argument("id_b", type=int)
-@click.pass_context
-def citations_common(ctx, id_a, id_b):
-    """Find papers cited by both paper A and paper B."""
-    from .graph.queries import get_common_references
-
-    db = ctx.obj["db"]
-    common = get_common_references(db, id_a, id_b)
-    if not common:
-        click.echo("No common references found.")
-        return
-
-    click.echo(f"Common references ({len(common)}):")
-    for p in common:
-        click.echo(f"  [{p['id']}] {p['title']} ({p.get('year', '?')})")
-
-
-@citations.command("export")
-@click.option("--format", "fmt", type=click.Choice(["dot"]), default="dot", help="Export format.")
-@click.option("--paper-id", type=int, default=None, help="Center on a paper.")
-@click.option("--depth", default=1, help="Traversal depth from center paper.")
-@click.pass_context
-def citations_export(ctx, fmt, paper_id, depth):
-    """Export the citation graph as DOT (Graphviz) format."""
-    from .export import to_dot
-    from .graph.queries import get_all_citation_edges, get_citation_graph
-
-    db = ctx.obj["db"]
-
-    if paper_id is not None:
-        graph = get_citation_graph(db, paper_id, depth=depth)
-        if not graph["center"]:
-            click.echo(f"Paper #{paper_id} not found.", err=True)
-            raise SystemExit(1)
-        nodes = graph["nodes"]
-        edges = graph["edges"]
-    else:
-        data = get_all_citation_edges(db)
-        nodes = data["nodes"]
-        edges = data["edges"]
-
-    if not edges:
-        click.echo("No citation edges to export.")
-        return
-
-    click.echo(to_dot(nodes, edges), nl=False)
 
 
 @cli.command()
