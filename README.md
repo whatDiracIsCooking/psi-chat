@@ -43,11 +43,14 @@ psi add <identifier>                   # download + ingest from arXiv/S2/Unpaywa
 
 psi import-local <path>               # import a local PDF or directory of PDFs
     --no-ingest                        # skip auto-ingest
-    --no-link                          # skip Semantic Scholar title lookup
+    --no-link                          # skip Semantic Scholar lookup
                                        # (recommended for bulk imports without S2_API_KEY;
                                        #  run 'psi papers link-all' afterwards)
     titles come from PDF metadata, else the largest-font text on page 1
-    auto-links to Semantic Scholar by title when possible
+    auto-links to Semantic Scholar by the arXiv ID or DOI printed in the PDF, else by title;
+        a match is used only if its title agrees with the PDF
+    skips PDFs already in the library (same contents, or same arXiv ID / DOI), whatever
+        their file name; supplements are imported but not auto-linked
     .txt companion files override PDF text extraction
 
 psi sync <source_dir>                 # copy new PDFs from source into raw_pdf + import
@@ -60,7 +63,7 @@ psi papers list [--year YEAR]          # list papers
 psi papers show <id>                   # detailed metadata (includes tags)
 psi papers remove <id>                 # delete paper + embeddings
 psi papers link <id> <identifier>      # link to S2 by arxiv:ID, doi:DOI, or s2:ID
-psi papers link-all                    # bulk-link all unlinked papers via S2 title search
+psi papers link-all                    # bulk-link unlinked papers via S2 (arXiv ID, DOI, else title)
 psi papers export [--format bibtex]    # export library as BibTeX
     --paper-id ID                      # export a single paper
 psi papers tag <id> <tag>              # add a tag

@@ -26,6 +26,17 @@ def _make_cite_key(paper: dict) -> str:
     return f"{last_name}{year}"
 
 
+def _key_suffix(n: int) -> str:
+    """Suffix for the nth paper sharing a key: "", "b", ..., "z", "aa", "ab", ..."""
+    if n == 1:
+        return ""
+    letters = ""
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(ord("a") + rem) + letters
+    return letters
+
+
 def _escape_bibtex(value: str) -> str:
     """Escape special BibTeX characters."""
     for ch in ("&", "%", "#", "_"):
@@ -40,11 +51,8 @@ def to_bibtex(papers: list[dict]) -> str:
 
     for paper in papers:
         key = _make_cite_key(paper)
-        if key in seen_keys:
-            seen_keys[key] += 1
-            key = f"{key}{chr(96 + seen_keys[key])}"
-        else:
-            seen_keys[key] = 1
+        seen_keys[key] = seen_keys.get(key, 0) + 1
+        key += _key_suffix(seen_keys[key])
 
         entry_type = "article" if paper.get("doi") else "misc"
         lines = [f"@{entry_type}{{{key},"]

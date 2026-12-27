@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS papers (
     text_path       TEXT,
     source          TEXT,
     added_at        TEXT DEFAULT (datetime('now')),
-    ingested        INTEGER DEFAULT 0
+    ingested        INTEGER DEFAULT 0,
+    pdf_sha256      TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_papers_arxiv_id ON papers(arxiv_id);
