@@ -10,7 +10,7 @@ PDF-to-vector pipeline: extract text, chunk, embed, and store in ChromaDB.
 | `identify.py` | Identifies a PDF: content hash, the arXiv ID or DOI printed on its first two pages, title matching, and supplement detection. |
 | `chunk.py` | Text chunking with paragraph-first splitting, sentence-boundary fallback, and character-based fallback for text without punctuation. |
 | `embed.py` | Embedding via sentence-transformers (`all-MiniLM-L6-v2`) and storage in a ChromaDB `"papers"` collection. Also provides `search()` for RAG queries. |
-| `mineru.py` | Optional PDF-to-Markdown conversion through MinerU's command line, for `psi convert`. Cleans the output for indexing: images become `[image]`, bold marks and spare spaces in LaTeX are dropped. |
+| `mineru.py` | Optional PDF-to-Markdown conversion through MinerU's command line, for `psi convert` and `psi ingest paper --mineru`. Cleans the output for indexing: images become `[image]`, bold marks and spare spaces in LaTeX are dropped. |
 | `pipeline.py` | Orchestrator: `ingest_paper()` runs extract -> chunk -> embed for one paper (skips extraction if a user-supplied `.txt` already exists). `ingest_all_pending()` processes all un-ingested papers in the database. |
 
 ## Text extraction
