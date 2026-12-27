@@ -54,6 +54,10 @@ psi import-local <path>               # import a local PDF or directory of PDFs
         their file name; supplements are imported but not auto-linked
     .txt companion files override PDF text extraction
 
+psi convert <pdf>...                  # PDF -> .txt with LaTeX equations, via MinerU (host only)
+    --tier basic|standard|advanced     # MinerU quality tier (default: standard)
+    --force                            # overwrite an existing .txt
+
 psi sync <source_dir>                 # copy new PDFs from source into raw_pdf + import
     --raw-pdf DIR                      # target directory (default: raw_pdf)
     --no-ingest                        # skip auto-ingest
@@ -83,10 +87,31 @@ psi search <query> [--top-k N]        # RAG search across all papers
 
 psi ingest paper <id>                  # ingest a specific paper
     --force                            # re-extract and re-embed even if already ingested
+    --text-file FILE                   # replace the paper's text with this file
 psi ingest all                         # ingest all pending
 
 psi serve [--transport stdio|streamable-http] [--port 8321]
 ```
+
+## Better equations with MinerU
+
+The built-in extractor loses most displayed equations, and scanned books come out worst.
+[MinerU](https://github.com/opendatalab/MinerU) reads them as LaTeX and keeps tables. It
+is optional, runs on the host rather than in the Docker image, and is slow: about 4 to 6
+seconds a page on an RTX 3080. The first run downloads about 1.6 GB of models. It used up
+to 5.6 GB of GPU memory, so do not run two conversions at once on a 10 GB card.
+
+```bash
+uv tool install "mineru==4.5.6"                       # once
+psi convert raw_pdf/book.pdf                          # on the host; writes raw_pdf/book.txt
+docker compose run --rm psi ingest paper 104 --text-file /raw_pdf/book.txt
+```
+
+`psi import-local` uses the `.txt` by itself for a PDF that is not in the library yet.
+
+Equations can still be wrong while looking right, so check one against the PDF before
+relying on it. Figures, and tables MinerU reads as pictures, become `[image]`.
+`psi ingest paper ID --force` goes back to the built-in extractor.
 
 ## MCP tools
 
@@ -121,6 +146,7 @@ that starts Claude Code and add this to the `psi` entry in `.mcp.json`:
 | `PSI_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | sentence-transformers model |
 | `PSI_MCP_PORT` | `8321` | MCP server port |
 | `PSI_MCP_TOKEN` | | bearer token for MCP server auth (optional) |
+| `PSI_MINERU_BIN` | `mineru-kit` | MinerU program used by `psi convert` |
 | `PSI_MAX_PDF_MB` | `100` | max PDF download size in MB |
 
 ## Setup

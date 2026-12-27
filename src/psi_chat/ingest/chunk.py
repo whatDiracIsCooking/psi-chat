@@ -4,13 +4,42 @@ from __future__ import annotations
 
 import re
 
+_TABLE_CAPTION = re.compile(r"table\s+[A-Z]?\.?\d", re.IGNORECASE)
+
+
+def _is_table(para: str) -> bool:
+    """True for an HTML table or a Markdown pipe table."""
+    return para.startswith("<table") or all(
+        line.lstrip().startswith("|") for line in para.splitlines()
+    )
+
+
+def _is_atomic(para: str) -> bool:
+    """True for a table, with or without its caption, or a display equation."""
+    return para.startswith("$$") or _is_table(para) or _is_table(para.partition("\n\n")[2] or "-")
+
+
+def _join_captions(paragraphs: list[str]) -> list[str]:
+    """Attach each table to the caption above it, so a search for one finds both."""
+    joined: list[str] = []
+    for para in paragraphs:
+        if joined and _is_table(para) and _TABLE_CAPTION.match(joined[-1]):
+            joined[-1] += "\n\n" + para
+        else:
+            joined.append(para)
+    return joined
+
 
 def chunk_text(
     text: str, chunk_size: int = 1000, overlap: int = 200, min_chunk: int = 50
 ) -> list[str]:
-    """Split text into overlapping chunks, preferring paragraph then sentence boundaries."""
+    """Split text into overlapping chunks, preferring paragraph then sentence boundaries.
+
+    Tables and display equations are never split, so a chunk holding one can be longer
+    than chunk_size.
+    """
     paragraphs = re.split(r"\n\s*\n", text)
-    paragraphs = [p.strip() for p in paragraphs if p.strip()]
+    paragraphs = _join_captions([p.strip() for p in paragraphs if p.strip()])
 
     chunks: list[str] = []
     current: list[str] = []
@@ -39,6 +68,10 @@ def chunk_text(
                     chunks.append(chunk)
                 current = []
                 current_len = 0
+
+            if _is_atomic(para):
+                chunks.append(para)
+                continue
 
             sentences = re.split(r"(?<=[.!?])\s+", para)
             if len(sentences) <= 1:
