@@ -49,7 +49,7 @@ psi import-local <path>               # import a local PDF or directory of PDFs
                                        #  run 'psi papers link-all' afterwards)
     titles come from PDF metadata, else the largest-font text on page 1
     auto-links to Semantic Scholar by the arXiv ID or DOI printed in the PDF, else by title;
-        a match is used only if its title agrees with the PDF
+        a match is used only if its title (and, for title searches, an author) is in the PDF
     skips PDFs already in the library (same contents, or same arXiv ID / DOI), whatever
         their file name; supplements are imported but not auto-linked
     .txt companion files override PDF text extraction

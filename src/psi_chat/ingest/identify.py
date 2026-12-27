@@ -97,6 +97,13 @@ def title_matches(title: str, pdf_title: str, pages: list[str]) -> bool:
     return SequenceMatcher(None, wanted, _compact(pdf_title), autojunk=False).ratio() >= 0.9
 
 
+def author_matches(authors: list[str], pages: list[str]) -> bool:
+    """Whether any author's last name is printed in the PDF's front pages."""
+    text = _compact("".join(pages))
+    names = (_compact(a.split()[-1]) for a in authors if a.split())
+    return any(name and name in text for name in names)
+
+
 def is_supplement(title: str, stem: str) -> bool:
     """Whether a PDF is supporting information rather than the paper itself."""
     return bool(_SUPPLEMENT_TITLE.search(title) or _SUPPLEMENT_STEM.search(stem))
