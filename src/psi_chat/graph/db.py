@@ -20,7 +20,22 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     """Open a connection and create tables if they don't exist."""
     conn = get_connection(db_path)
     conn.executescript(SCHEMA_DDL)
+    _add_missing_columns(conn)
     return conn
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    """Bring a database created by an older version up to the current schema."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(papers)")}
+    if "pdf_sha256" not in columns:
+        try:
+            conn.execute("ALTER TABLE papers ADD COLUMN pdf_sha256 TEXT")
+        except sqlite3.OperationalError as e:
+            # The server and the CLI may both upgrade the same database at once.
+            if "duplicate column" not in str(e):
+                raise
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_pdf_sha256 ON papers(pdf_sha256)")
+    conn.commit()
 
 
 def has_citations_table(conn: sqlite3.Connection) -> bool:

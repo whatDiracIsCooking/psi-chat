@@ -1,5 +1,7 @@
 """Tests for BibTeX export."""
 
+import re
+
 from psi_chat.export import to_bibtex
 
 
@@ -80,3 +82,11 @@ class TestToBibtex:
         assert bib.count("@") == 2
         assert "@article{a2020," in bib
         assert "@misc{b2021," in bib
+
+    def test_many_duplicate_keys_stay_valid_and_unique(self):
+        bib = to_bibtex([{"title": f"Paper {i}"} for i in range(60)])
+        keys = re.findall(r"@misc\{(.*),", bib)
+        assert keys[:2] == ["unknownnd", "unknownndb"]
+        assert keys[25:28] == ["unknownndz", "unknownndaa", "unknownndab"]
+        assert len(set(keys)) == 60
+        assert all(k.isalnum() for k in keys)

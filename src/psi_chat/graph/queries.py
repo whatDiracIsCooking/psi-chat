@@ -163,6 +163,49 @@ def search_fulltext(
     return [_row_to_dict(r) for r in rows]
 
 
+def find_by_identifier(
+    conn: sqlite3.Connection, *, arxiv_id: str = "", doi: str = ""
+) -> dict | None:
+    """Find a paper by arXiv ID or DOI. DOIs are compared ignoring case."""
+    row = None
+    if arxiv_id:
+        row = conn.execute("SELECT * FROM papers WHERE arxiv_id = ?", (arxiv_id,)).fetchone()
+    if row is None and doi:
+        row = conn.execute("SELECT * FROM papers WHERE LOWER(doi) = LOWER(?)", (doi,)).fetchone()
+    return _row_to_dict(row)
+
+
+def apply_s2_match(conn: sqlite3.Connection, paper_id: int, match: dict) -> int | None:
+    """Store Semantic Scholar metadata on a paper.
+
+    If another paper already has this S2 ID, changes nothing and returns that paper's ID.
+    """
+    other = conn.execute(
+        "SELECT id FROM papers WHERE s2_id = ? AND id != ?", (match["s2_id"], paper_id)
+    ).fetchone()
+    if other:
+        return other["id"]
+    conn.execute(
+        "UPDATE papers SET s2_id=?, "
+        "arxiv_id=COALESCE(NULLIF(?, ''), arxiv_id), "
+        "doi=COALESCE(NULLIF(?, ''), doi), "
+        "authors=?, abstract=?, "
+        "year=COALESCE(?, year) "
+        "WHERE id=?",
+        (
+            match["s2_id"],
+            match.get("arxiv_id", ""),
+            match.get("doi", ""),
+            json.dumps(match.get("authors", [])),
+            match.get("abstract", ""),
+            match.get("year"),
+            paper_id,
+        ),
+    )
+    conn.commit()
+    return None
+
+
 _CITATION_STUBS = (
     "FROM papers WHERE source = 'stub' AND COALESCE(ingested, 0) = 0 "
     "AND pdf_path IS NULL AND text_path IS NULL "

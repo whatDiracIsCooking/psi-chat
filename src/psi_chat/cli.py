@@ -54,9 +54,93 @@ def _read_id_file(path: str) -> list[str]:
     return ids
 
 
+def _abs_pdf(pdf_path: str) -> Path:
+    """Resolve a stored pdf_path, which is normally relative to the data directory."""
+    path = Path(pdf_path)
+    return path if path.is_absolute() else DATA_DIR / path
+
+
+def _backfill_hashes(db) -> None:
+    """Hash the PDFs of papers added before content hashes were recorded."""
+    from .ingest.identify import file_sha256
+
+    rows = db.execute(
+        "SELECT id, pdf_path FROM papers WHERE pdf_sha256 IS NULL AND pdf_path IS NOT NULL"
+    ).fetchall()
+    for row in rows:
+        pdf = _abs_pdf(row["pdf_path"])
+        if pdf.is_file():
+            db.execute("UPDATE papers SET pdf_sha256=? WHERE id=?", (file_sha256(pdf), row["id"]))
+    db.commit()
+
+
+def _find_duplicate(db, pdf: Path, sha256: str, ids: dict, title: str, pages: list[str]):
+    """Find the library paper a PDF duplicates. Returns (paper_id, reason) or None."""
+    from .graph.queries import find_by_identifier
+    from .ingest.identify import title_matches
+
+    row = db.execute("SELECT id FROM papers WHERE pdf_sha256 = ?", (sha256,)).fetchone()
+    if row:
+        return row["id"], "same file"
+
+    # The title check guards against an identifier that belongs to a cited paper.
+    known = find_by_identifier(db, **ids)
+    if known and known["pdf_path"] and title_matches(known["title"], title, pages):
+        return known["id"], f"same paper, {ids['arxiv_id'] or ids['doi']}"
+
+    # A paper whose stored PDF is missing has no hash, so its name is all there is.
+    for row in db.execute(
+        "SELECT id, pdf_path FROM papers WHERE pdf_sha256 IS NULL AND pdf_path IS NOT NULL"
+    ):
+        if Path(row["pdf_path"]).name == safe_filename(pdf.name):
+            return row["id"], "same file name"
+    return None
+
+
+def _library_dest(pdf: Path, sha256: str) -> Path:
+    """Where to store a PDF, numbering the name if a different file already has it."""
+    from .ingest.identify import file_sha256
+
+    dest = first = PDF_DIR / safe_filename(pdf.name)
+    n = 2
+    while dest.exists() and file_sha256(dest) != sha256:
+        dest = first.with_name(f"{first.stem}-{n}{first.suffix}")
+        n += 1
+    return dest
+
+
+def _lookup_s2(title: str, ids: dict, pages: list[str]) -> tuple[dict | None, bool]:
+    """Look a PDF up on Semantic Scholar by identifier, then by title.
+
+    A result is used only if its title matches the PDF. Returns (match, wrong_id), where
+    wrong_id means the identifiers belong to some other paper.
+    """
+    from .downloader.semantic_scholar import fetch_s2_paper, search_s2_by_title
+    from .ingest.identify import title_matches
+
+    def matches(result):
+        if not result or not result.get("s2_id"):
+            return False
+        return not "".join(pages).strip() or title_matches(result.get("title"), title, pages)
+
+    wrong_id = False
+    for prefix, value in (("arxiv", ids["arxiv_id"]), ("DOI", ids["doi"])):
+        if not value:
+            continue
+        result = asyncio.run(fetch_s2_paper(f"{prefix}:{value}", api_key=S2_API_KEY))
+        if matches(result):
+            return result, False
+        wrong_id = wrong_id or bool(result)
+
+    result = asyncio.run(search_s2_by_title(title, api_key=S2_API_KEY))
+    return (result if matches(result) else None), wrong_id
+
+
 def _add_single(db, identifier, do_ingest):
     """Add a single paper by identifier. Returns (paper_id, title) or raises."""
     from .downloader.resolve import resolve_and_download
+    from .graph.queries import find_by_identifier
+    from .ingest.identify import file_sha256
 
     metadata = asyncio.run(
         resolve_and_download(
@@ -75,23 +159,36 @@ def _add_single(db, identifier, do_ingest):
 
     existing = None
     if s2_id:
-        existing = db.execute("SELECT id FROM papers WHERE s2_id = ?", (metadata["s2_id"],)).fetchone()
-    if not existing and metadata.get("arxiv_id"):
-        existing = db.execute("SELECT id FROM papers WHERE arxiv_id = ?", (metadata["arxiv_id"],)).fetchone()
+        existing = db.execute("SELECT * FROM papers WHERE s2_id = ?", (s2_id,)).fetchone()
+    if not existing:
+        existing = find_by_identifier(
+            db, arxiv_id=metadata.get("arxiv_id") or "", doi=metadata.get("doi") or ""
+        )
+
+    # Keep the PDF a paper already has: its text and embeddings came from that file.
+    if existing and existing["pdf_path"] and _abs_pdf(existing["pdf_path"]).is_file():
+        pdf_path = existing["pdf_path"]
+    pdf_sha256 = None
+    if pdf_path and _abs_pdf(pdf_path).is_file():
+        pdf_sha256 = file_sha256(_abs_pdf(pdf_path))
 
     if existing:
         paper_id = existing["id"]
         db.execute(
-            "UPDATE papers SET title=?, authors=?, abstract=?, year=?, doi=?, "
-            "s2_id=?, pdf_path=COALESCE(?, pdf_path), source=? WHERE id=?",
+            "UPDATE papers SET title=?, authors=?, abstract=?, year=?, "
+            "doi=COALESCE(NULLIF(?, ''), doi), arxiv_id=COALESCE(NULLIF(?, ''), arxiv_id), "
+            "s2_id=COALESCE(?, s2_id), pdf_path=COALESCE(?, pdf_path), "
+            "pdf_sha256=COALESCE(?, pdf_sha256), source=? WHERE id=?",
             (
                 metadata.get("title"),
                 authors_json,
                 metadata.get("abstract"),
                 metadata.get("year"),
                 metadata.get("doi"),
+                metadata.get("arxiv_id"),
                 s2_id,
                 pdf_path,
+                pdf_sha256,
                 metadata.get("source"),
                 paper_id,
             ),
@@ -100,8 +197,8 @@ def _add_single(db, identifier, do_ingest):
         click.echo(f"Updated paper #{paper_id}: {metadata['title']}")
     else:
         cursor = db.execute(
-            "INSERT INTO papers (s2_id, arxiv_id, doi, title, authors, abstract, year, pdf_path, source) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO papers (s2_id, arxiv_id, doi, title, authors, abstract, year, pdf_path, "
+            "pdf_sha256, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 s2_id,
                 metadata.get("arxiv_id"),
@@ -111,6 +208,7 @@ def _add_single(db, identifier, do_ingest):
                 metadata.get("abstract"),
                 metadata.get("year"),
                 pdf_path,
+                pdf_sha256,
                 metadata.get("source"),
             ),
         )
@@ -210,20 +308,23 @@ def sync(ctx, source, raw_pdf_dir, ingest):
 @click.option(
     "--link/--no-link",
     default=True,
-    help="Look up each paper on Semantic Scholar by title. Use --no-link for bulk "
-    "imports without an S2_API_KEY (rate limits make it slow), then run "
+    help="Look up each paper on Semantic Scholar by arXiv ID, DOI or title. Use --no-link "
+    "for bulk imports without an S2_API_KEY (rate limits make it slow), then run "
     "'psi papers link-all' later.",
 )
 @click.pass_context
 def import_local(ctx, path, ingest, link):
     """Import a local PDF or directory of PDFs.
 
-    Auto-links to Semantic Scholar by title when possible. A companion .txt
-    file alongside the PDF overrides text extraction.
+    Skips PDFs already in the library, whatever their file name. Auto-links to
+    Semantic Scholar by the arXiv ID or DOI printed in the PDF, else by title. A
+    companion .txt file alongside the PDF overrides text extraction.
     """
     import shutil
 
+    from .graph.queries import apply_s2_match
     from .ingest.extract import extract_title
+    from .ingest.identify import file_sha256, find_identifiers, front_pages, is_supplement
     from .ingest.pipeline import ingest_paper as _ingest_paper
 
     db = ctx.obj["db"]
@@ -240,16 +341,9 @@ def import_local(ctx, path, ingest, link):
             if txt.stem not in pdf_stems:
                 click.echo(f"  Warning: {txt.name} has no matching PDF — skipped")
 
-    for pdf in pdfs:
-        escaped_name = pdf.name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        existing = db.execute(
-            "SELECT id FROM papers WHERE pdf_path LIKE ? ESCAPE '\\'",
-            (f"%{escaped_name}",),
-        ).fetchone()
-        if existing:
-            click.echo(f"  Skipping {pdf.name} (already imported as #{existing['id']})")
-            continue
+    _backfill_hashes(db)
 
+    for pdf in pdfs:
         try:
             title = extract_title(pdf)
         except Exception:
@@ -258,15 +352,28 @@ def import_local(ctx, path, ingest, link):
         if not title:
             title = pdf.stem.replace("_", " ").replace("-", " ")
 
-        dest = PDF_DIR / safe_filename(pdf.name)
+        sha256 = file_sha256(pdf)
+        pages = front_pages(pdf)
+        supplement = is_supplement(title, pdf.stem)
+        # A supplement may print its parent paper's DOI, which is not its own.
+        ids = find_identifiers([] if supplement else pages)
+
+        duplicate = _find_duplicate(db, pdf, sha256, ids, title, pages)
+        if duplicate:
+            dup_id, reason = duplicate
+            click.echo(f"  Skipping {pdf.name} (already imported as #{dup_id}: {reason})")
+            continue
+
         PDF_DIR.mkdir(parents=True, exist_ok=True)
+        dest = _library_dest(pdf, sha256)
         if not dest.exists():
             shutil.copy2(str(pdf), str(dest))
 
         rel_pdf = str(dest.relative_to(DATA_DIR))
         cursor = db.execute(
-            "INSERT INTO papers (title, pdf_path, source) VALUES (?, ?, 'local')",
-            (title, rel_pdf),
+            "INSERT INTO papers (title, arxiv_id, doi, pdf_path, pdf_sha256, source) "
+            "VALUES (?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, 'local')",
+            (title, ids["arxiv_id"], ids["doi"], rel_pdf, sha256),
         )
         db.commit()
         paper_id = cursor.lastrowid
@@ -276,32 +383,25 @@ def import_local(ctx, path, ingest, link):
         try:
             if not link:
                 raise _SkipLink
-            from .downloader.semantic_scholar import search_s2_by_title
+            if supplement:
+                click.echo("  Supplement: not linked. Use 'psi papers link' to set it by hand.")
+                raise _SkipLink
 
-            s2_match = asyncio.run(search_s2_by_title(title, api_key=S2_API_KEY))
-            if s2_match and s2_match.get("s2_id"):
-                s2_meta = s2_match
-                db.execute(
-                    "UPDATE papers SET s2_id=?, "
-                    "arxiv_id=COALESCE(NULLIF(?, ''), arxiv_id), "
-                    "doi=COALESCE(NULLIF(?, ''), doi), "
-                    "authors=?, abstract=?, "
-                    "year=COALESCE(?, year) "
-                    "WHERE id=?",
-                    (
-                        s2_match["s2_id"],
-                        s2_match.get("arxiv_id", ""),
-                        s2_match.get("doi", ""),
-                        json.dumps(s2_match.get("authors", [])),
-                        s2_match.get("abstract", ""),
-                        s2_match.get("year"),
-                        paper_id,
-                    ),
-                )
+            s2_match, wrong_id = _lookup_s2(title, ids, pages)
+            if wrong_id:
+                click.echo("  Ignoring the identifier in the PDF: it belongs to another paper.")
+                ids = {"arxiv_id": "", "doi": ""}
+                db.execute("UPDATE papers SET arxiv_id=NULL, doi=NULL WHERE id=?", (paper_id,))
                 db.commit()
-                click.echo(f"  Linked to S2: {s2_match['s2_id']}")
+            if s2_match:
+                other = apply_s2_match(db, paper_id, s2_match)
+                if other:
+                    click.echo(f"  Not linked: #{other} is already linked to {s2_match['s2_id']}")
+                else:
+                    s2_meta = s2_match
+                    click.echo(f"  Linked to S2: {s2_match['s2_id']}")
             else:
-                click.echo("  No Semantic Scholar match; authors, year and DOI not filled in.")
+                click.echo("  No Semantic Scholar match; authors and year not filled in.")
         except _SkipLink:
             pass
         except Exception as e:
@@ -319,11 +419,11 @@ def import_local(ctx, path, ingest, link):
             click.echo(f"  Using companion text: {companion_txt.name}")
 
         if ingest:
-            metadata = {"title": title, "arxiv_id": "", "doi": "", "year": None}
+            metadata = {"title": title, **ids, "year": None}
             if s2_meta:
                 metadata.update({
-                    "arxiv_id": s2_meta.get("arxiv_id", ""),
-                    "doi": s2_meta.get("doi", ""),
+                    "arxiv_id": s2_meta.get("arxiv_id") or ids["arxiv_id"],
+                    "doi": s2_meta.get("doi") or ids["doi"],
                     "year": s2_meta.get("year"),
                 })
             result = _ingest_paper(paper_id, dest, TEXT_DIR, CHROMA_PATH, metadata, EMBEDDING_MODEL, db_conn=db)
@@ -614,12 +714,17 @@ def papers_link(ctx, paper_id, identifier):
 @papers.command("link-all")
 @click.pass_context
 def papers_link_all(ctx):
-    """Link all papers without an S2 ID by searching Semantic Scholar by title."""
-    from .downloader.semantic_scholar import search_s2_by_title
+    """Link all papers without an S2 ID, by arXiv ID or DOI, else by title.
+
+    Identifiers not in the database yet are read from the paper's PDF.
+    """
+    from .graph.queries import apply_s2_match
+    from .ingest.identify import find_identifiers, front_pages, is_supplement
 
     db = ctx.obj["db"]
     rows = db.execute(
-        "SELECT id, title FROM papers WHERE s2_id IS NULL OR s2_id = ''"
+        "SELECT id, title, arxiv_id, doi, pdf_path, source FROM papers "
+        "WHERE s2_id IS NULL OR s2_id = ''"
     ).fetchall()
 
     if not rows:
@@ -631,37 +736,45 @@ def papers_link_all(ctx):
     click.echo(f"Searching S2 for {len(rows)} unlinked papers...")
     linked = 0
     for i, row in enumerate(rows):
+        pdf = _abs_pdf(row["pdf_path"]) if row["pdf_path"] else None
+        if is_supplement(row["title"], pdf.stem if pdf else ""):
+            click.echo(f"  #{row['id']}: supplement, skipped — {row['title'][:60]}")
+            continue
+        pages = front_pages(pdf) if pdf else []
+        ids = {"arxiv_id": row["arxiv_id"] or "", "doi": row["doi"] or ""}
+        if not any(ids.values()):
+            ids = find_identifiers(pages)
+
         if i > 0 and not S2_API_KEY:
             time.sleep(3)
         try:
-            match = asyncio.run(search_s2_by_title(row["title"], api_key=S2_API_KEY))
+            match, wrong_id = _lookup_s2(row["title"], ids, pages)
         except Exception as e:
             click.echo(f"  #{row['id']}: S2 lookup failed ({e})")
             time.sleep(10)
             continue
 
-        if not match or not match.get("s2_id"):
+        if wrong_id:
+            # Only a local import's identifiers were guessed from the PDF.
+            if row["source"] == "local":
+                db.execute("UPDATE papers SET arxiv_id=NULL, doi=NULL WHERE id=?", (row["id"],))
+                db.commit()
+        elif any(ids.values()):
+            db.execute(
+                "UPDATE papers SET arxiv_id=NULLIF(?, ''), doi=NULLIF(?, '') WHERE id=?",
+                (ids["arxiv_id"], ids["doi"], row["id"]),
+            )
+            db.commit()
+
+        if not match:
             click.echo(f"  #{row['id']}: no match — {row['title'][:60]}")
             continue
 
-        db.execute(
-            "UPDATE papers SET s2_id=?, "
-            "arxiv_id=COALESCE(NULLIF(?, ''), arxiv_id), "
-            "doi=COALESCE(NULLIF(?, ''), doi), "
-            "authors=?, abstract=?, "
-            "year=COALESCE(?, year) "
-            "WHERE id=?",
-            (
-                match["s2_id"],
-                match.get("arxiv_id", ""),
-                match.get("doi", ""),
-                json.dumps(match.get("authors", [])),
-                match.get("abstract", ""),
-                match.get("year"),
-                row["id"],
-            ),
-        )
-        db.commit()
+        other = apply_s2_match(db, row["id"], match)
+        if other:
+            click.echo(f"  #{row['id']}: not linked, #{other} already is — {row['title'][:60]}")
+            continue
+
         linked += 1
         click.echo(f"  #{row['id']}: linked — {match.get('title', '')[:60]}")
 
