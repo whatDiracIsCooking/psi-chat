@@ -30,6 +30,7 @@ src/psi_chat/
   ingest/          PDF→text (pymupdf + Tesseract OCR fallback), chunking, embedding (sentence-transformers)
   mcp_server/      FastMCP server exposing 7 tools for Claude
   export.py        BibTeX export
+  naming.py        author-year citation keys and PDF file names
   cli.py           click CLI
 ```
 
@@ -69,6 +70,9 @@ psi papers export [--format bibtex]    # export library as BibTeX
 psi papers tag <id> <tag>              # add a tag
 psi papers untag <id> <tag>            # remove a tag
 psi papers update <id>                 # re-fetch metadata from Semantic Scholar
+psi papers rename [<id>]               # preview standard names for the library's PDFs, e.g.
+                                       # almlof1982-principles-for-a-direct-scf-approach.pdf
+    --yes                              # rename them (raw_pdf/ is never touched)
 psi papers cleanup-citations           # report leftovers of the removed citation graph
     --yes                              # delete them
 psi papers related <id> [--top-k N]    # find similar papers via embedding similarity
