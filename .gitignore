@@ -32,3 +32,4 @@ htmlcov/
 # Claude Code (machine-local)
 .claude/settings.local.json
 .claude/*.lock
+.claude/worktrees/
