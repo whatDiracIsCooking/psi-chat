@@ -459,7 +459,8 @@ def convert(pdfs, tier, force):
 
     Writes a .txt next to each PDF. 'psi import-local' picks it up for a new paper;
     for one already in the library use 'psi ingest paper ID --text-file FILE'.
-    Runs on the host, not in Docker, and needs MinerU installed there.
+    Needs MinerU. For a paper in a Docker library, 'docker compose run --rm convert ID'
+    converts and ingests in one step instead.
     """
     from .ingest.mineru import MinerUError, convert_pdf
 
@@ -519,10 +520,25 @@ def _clear_ingested(db, paper_id: int) -> None:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Replace the paper's text with this file, e.g. one written by 'psi convert'.",
 )
+@click.option(
+    "--mineru",
+    is_flag=True,
+    help="Replace the paper's text with a MinerU conversion of its PDF. Needs MinerU: "
+    "'docker compose run --rm convert ID' has it.",
+)
+@click.option(
+    "--tier",
+    type=click.Choice(MINERU_TIERS),
+    default="standard",
+    help="MinerU quality tier, with --mineru.",
+)
 @click.pass_context
-def ingest_paper_cmd(ctx, paper_id, force, text_file):
+def ingest_paper_cmd(ctx, paper_id, force, text_file, mineru, tier):
     """Ingest a specific paper by ID."""
     from .ingest.pipeline import ingest_paper as _ingest_paper
+
+    if text_file and mineru:
+        raise click.UsageError("--text-file and --mineru cannot be used together.")
 
     db = ctx.obj["db"]
     row = db.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -533,7 +549,7 @@ def ingest_paper_cmd(ctx, paper_id, force, text_file):
         click.echo(f"Paper #{paper_id} has no PDF.", err=True)
         raise SystemExit(1)
 
-    # Read the new text before clearing the old, so a bad file loses nothing.
+    # Get the new text before clearing the old, so a failure loses nothing.
     new_text = None
     if text_file:
         try:
@@ -543,6 +559,19 @@ def ingest_paper_cmd(ctx, paper_id, force, text_file):
             raise SystemExit(1)
         if not new_text.strip():
             click.echo(f"{text_file} is empty.", err=True)
+            raise SystemExit(1)
+    elif mineru:
+        from .ingest.mineru import MinerUError, convert_pdf
+
+        pdf = _abs_pdf(row["pdf_path"])
+        if not pdf.is_file():
+            click.echo(f"PDF not found: {pdf}", err=True)
+            raise SystemExit(1)
+        click.echo(f"Converting paper #{paper_id}: {row['title']}")
+        try:
+            new_text = convert_pdf(pdf, tier)
+        except MinerUError as e:
+            click.echo(str(e), err=True)
             raise SystemExit(1)
 
     if force or new_text is not None:

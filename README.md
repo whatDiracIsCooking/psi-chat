@@ -54,7 +54,7 @@ psi import-local <path>               # import a local PDF or directory of PDFs
         their file name; supplements are imported but not auto-linked
     .txt companion files override PDF text extraction
 
-psi convert <pdf>...                  # PDF -> .txt with LaTeX equations, via MinerU (host only)
+psi convert <pdf>...                  # PDF -> .txt with LaTeX equations, via MinerU
     --tier basic|standard|advanced     # MinerU quality tier (default: standard)
     --force                            # overwrite an existing .txt
 
@@ -88,6 +88,8 @@ psi search <query> [--top-k N]        # RAG search across all papers
 psi ingest paper <id>                  # ingest a specific paper
     --force                            # re-extract and re-embed even if already ingested
     --text-file FILE                   # replace the paper's text with this file
+    --mineru                           # replace it with a MinerU conversion of the PDF
+    --tier basic|standard|advanced     # MinerU quality tier, with --mineru
 psi ingest all                         # ingest all pending
 
 psi serve [--transport stdio|streamable-http] [--port 8321]
@@ -97,21 +99,26 @@ psi serve [--transport stdio|streamable-http] [--port 8321]
 
 The built-in extractor loses most displayed equations, and scanned books come out worst.
 [MinerU](https://github.com/opendatalab/MinerU) reads them as LaTeX and keeps tables. It
-is optional, runs on the host rather than in the Docker image, and is slow: about 4 to 6
-seconds a page on an RTX 3080. The first run downloads about 1.6 GB of models. It used up
-to 5.6 GB of GPU memory, so do not run two conversions at once on a 10 GB card.
+has its own image, so the server's stays small. It needs an NVIDIA GPU and the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 
 ```bash
-uv tool install "mineru==4.5.6"                       # once
-psi convert raw_pdf/book.pdf                          # on the host; writes raw_pdf/book.txt
-docker compose run --rm psi ingest paper 104 --text-file /raw_pdf/book.txt
+docker compose build convert            # once; a 12 GB image
+docker compose run --rm convert 104     # convert paper 104 and replace its text
 ```
 
-`psi import-local` uses the `.txt` by itself for a PDF that is not in the library yet.
+The first run downloads 2.6 GB of models into the `mineru-models` volume. After that a
+run takes about a minute to start, then converts 1 to 2 pages a second on an RTX 3080. It
+used up to 8.2 GB of GPU memory there, so run one conversion at a time.
 
 Equations can still be wrong while looking right, so check one against the PDF before
 relying on it. Figures, and tables MinerU reads as pictures, become `[image]`.
-`psi ingest paper ID --force` goes back to the built-in extractor.
+`docker compose run --rm psi ingest paper ID --force` goes back to the built-in extractor.
+
+Without Docker, or for a PDF that is not in the library yet, install MinerU on the host
+(`uv tool install "mineru==4.5.6"`) and run `psi convert raw_pdf/book.pdf`. It writes
+`raw_pdf/book.txt`, which `psi import-local` picks up. For a paper already in the library,
+pass the file to `psi ingest paper ID --text-file`.
 
 ## MCP tools
 

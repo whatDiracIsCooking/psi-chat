@@ -1,7 +1,7 @@
 """PDF-to-Markdown conversion with MinerU, for papers whose equations pymupdf cannot read.
 
-MinerU is a separate program that runs on the host, where the GPU is. It is not a
-dependency of psi-chat and is not in the Docker image.
+MinerU is a separate program, not a dependency of psi-chat. The "convert" service in
+compose.yml has it; the default image does not. On the host it can be installed by hand.
 """
 
 from __future__ import annotations
@@ -31,15 +31,15 @@ class MinerUError(RuntimeError):
 
 
 def _tighten_math(math: str) -> str:
-    """Drop the spaces MinerU puts around braces and scripts: 'x _ { i }' -> 'x_{i}'.
+    """Drop spaces MinerU adds inside formulas: 'x _ { i }' -> 'x_{i}', '2. 4 3' -> '2.43'.
 
-    They change nothing in the rendered formula but use up the embedding model's
-    short input window.
+    They change nothing in the rendered formula, but make numbers impossible to search for.
     """
     parts = _TEXT_GROUP.split(math)
     for i in range(0, len(parts), 2):
         parts[i] = re.sub(r"(?<!\\)[ \t]+(?=[{}_^])", "", parts[i])
         parts[i] = re.sub(r"(?<=[{_^])[ \t]+", "", parts[i])
+        parts[i] = re.sub(r"(?:(?<=\d)|(?<=\d\.))[ \t]+(?=\d)", "", parts[i])
     return "".join(parts)
 
 

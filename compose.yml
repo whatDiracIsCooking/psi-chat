@@ -16,6 +16,30 @@ services:
       PSI_MCP_PORT: ${PSI_MCP_PORT:-8321}
     restart: unless-stopped
 
+  # Optional, needs an NVIDIA GPU: docker compose run --rm convert <paper id>
+  convert:
+    profiles: ["convert"]
+    build:
+      context: .
+      target: mineru
+    entrypoint: ["psi", "ingest", "paper", "--mineru"]
+    volumes:
+      - psi-data:/data
+      - mineru-models:/models
+    environment:
+      PSI_DATA_DIR: /data
+      PSI_EMBEDDING_MODEL: ${PSI_EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+    shm_size: 8gb
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
 volumes:
   psi-data:
+    driver: local
+  mineru-models:
     driver: local

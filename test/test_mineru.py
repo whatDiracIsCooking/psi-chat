@@ -25,6 +25,13 @@ class TestCleanMarkdown:
         md = r"$\chi _ { 2 i - 1 } ( \mathbf { x } )$"
         assert clean_markdown(md) == r"$\chi_{2 i - 1} ( \mathbf{x} )$" + "\n"
 
+    @pytest.mark.parametrize(
+        ("math", "expected"),
+        [("$- 2. 4 3 9 7$", "$- 2.4397$"), ("$\\Psi _ { 1 2 }$", "$\\Psi_{12}$"), ("$1 , 2$", "$1 , 2$")],
+    )
+    def test_joins_split_numbers(self, math, expected):
+        assert clean_markdown(math) == expected + "\n"
+
     def test_keeps_spaces_that_print(self):
         md = r"$x \text{ if } y \ {z}$"
         assert clean_markdown(md) == md + "\n"
@@ -152,3 +159,33 @@ class TestIngestTextFile:
         assert not embed.called
         assert (root / "texts" / "1.txt").read_text() == "old text"
         assert db.execute("SELECT text FROM papers_fts").fetchone()["text"] == "old text"
+
+    def _run_mineru(self, *extra):
+        with patch("psi_chat.ingest.pipeline.embed_and_store", return_value=1) as embed:
+            args = ["ingest", "paper", "--mineru", "1", *extra]
+            return CliRunner().invoke(cli, args), embed
+
+    def test_mineru_converts_and_replaces_text(self, library, fake_mineru):
+        root, _ = library
+        (root / "pdfs").mkdir()
+        (root / "pdfs" / "t.pdf").write_bytes(b"%PDF-1.4")
+        result, embed = self._run_mineru()
+        assert result.exit_code == 0, result.output
+        assert embed.called
+        assert (root / "texts" / "1.txt").read_text() == "Text $a_{1}$\n"
+
+    @pytest.mark.parametrize("has_pdf", [True, False])
+    def test_mineru_failure_leaves_the_paper_alone(self, library, fake_mineru, has_pdf):
+        root, _ = library
+        if has_pdf:
+            (root / "pdfs").mkdir()
+            (root / "pdfs" / "t.pdf").write_bytes(b"%PDF-1.4")
+        fake_mineru(code=1)
+        result, embed = self._run_mineru()
+        assert result.exit_code == 1
+        assert not embed.called
+        assert (root / "texts" / "1.txt").read_text() == "old text"
+
+    def test_mineru_and_text_file_conflict(self, library, fake_mineru):
+        root, _ = library
+        assert self._run_mineru("--text-file", str(root / "texts" / "1.txt"))[0].exit_code == 2
