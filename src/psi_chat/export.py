@@ -2,28 +2,7 @@
 
 from __future__ import annotations
 
-import re
-import unicodedata
-
-
-def _make_cite_key(paper: dict) -> str:
-    """Generate a BibTeX citation key from first author's last name + year."""
-    authors = paper.get("authors", [])
-    if isinstance(authors, str):
-        authors = [authors]
-
-    last_name = "unknown"
-    if authors:
-        name = authors[0]
-        parts = name.split()
-        if parts:
-            last_name = parts[-1]
-
-    last_name = unicodedata.normalize("NFKD", last_name)
-    last_name = re.sub(r"[^a-zA-Z]", "", last_name).lower() or "unknown"
-
-    year = paper.get("year") or "nd"
-    return f"{last_name}{year}"
+from .naming import cite_key
 
 
 def _key_suffix(n: int) -> str:
@@ -50,7 +29,7 @@ def to_bibtex(papers: list[dict]) -> str:
     entries = []
 
     for paper in papers:
-        key = _make_cite_key(paper)
+        key = cite_key(paper)
         seen_keys[key] = seen_keys.get(key, 0) + 1
         key += _key_suffix(seen_keys[key])
 

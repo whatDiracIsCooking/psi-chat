@@ -13,6 +13,7 @@ Test suite for psi-chat. Uses pytest with pytest-asyncio for async test and resp
 | `test_ingest.py` | PDF text extraction (pymupdf fixture), OCR fallback, user-supplied `.txt` override, chunking strategies, edge cases. |
 | `test_identify.py` | arXiv ID and DOI detection, title matching, supplements, and how import, `add` and `link-all` use them (duplicates, wrong identifiers). |
 | `test_graph.py` | Paper queries, tags, FTS5 full-text search. |
+| `test_naming.py` | Citation keys, standard PDF names, and `papers rename`. |
 | `test_export.py` | BibTeX formatting. |
 | `test_cli.py` | CLI commands: batch add file parsing, tag/untag, papers update, keyword search, citation cleanup, sync. |
 

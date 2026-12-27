@@ -51,6 +51,7 @@ def test_title_matches():
         ("A Paper", "234104_1_si", True),
         ("Support Vector Machines", "support-vector-machines", False),
         ("Silicon Basis Sets", "silicon", False),
+        ("A Paper", "defects-in-si-nanocrystals", False),
     ],
 )
 def test_is_supplement(title, stem, expected):
@@ -223,6 +224,7 @@ def test_add_updates_local_paper_and_keeps_its_pdf(lib, s2, tmp_path):
     found |= {"pdf_path": str(preprint), "source": "arxiv"}
     with patch("psi_chat.downloader.resolve.resolve_and_download", AsyncMock(return_value=found)):
         assert "Updated paper #1" in run("add", "arxiv:2301.00774", "--no-ingest")
+    assert not preprint.exists()  # the unused download is not left behind
     (paper,) = rows(lib)
     assert (paper["pdf_path"], paper["arxiv_id"], paper["s2_id"]) == (
         "pdfs/a.pdf", "2301.00774", "s2a",

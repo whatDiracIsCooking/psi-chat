@@ -23,7 +23,9 @@ _PLACEHOLDER_DOI = re.compile(r"tobeassigned|x{4,}|n{4,}|10\.1145/1122445", re.I
 
 _SUPPLEMENT_TITLE = re.compile(r"^\W*(supporting|supplement(al|ary)?)\b", re.IGNORECASE)
 _SUPPLEMENT_STEM = re.compile(
-    r"(^|[_\-\s])(si|suppl?|supplement(al|ary)?|supporting[_\-\s]info\w*)([_\-\s\d]|$)",
+    # "si" counts only at the end, since it is also silicon: "defects-in-si-nanocrystals".
+    r"(^|[_\-\s])(si([_\-\s]?\d+)*$"
+    r"|(suppl?|supplement(al|ary)?|supporting[_\-\s]info\w*)([_\-\s\d]|$))",
     re.IGNORECASE,
 )
 

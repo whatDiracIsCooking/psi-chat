@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from pathlib import Path
 
 import click
@@ -167,7 +168,10 @@ def _add_single(db, identifier, do_ingest):
 
     # Keep the PDF a paper already has: its text and embeddings came from that file.
     if existing and existing["pdf_path"] and _abs_pdf(existing["pdf_path"]).is_file():
-        pdf_path = existing["pdf_path"]
+        downloaded, pdf_path = pdf_path, existing["pdf_path"]
+        in_use = db.execute("SELECT 1 FROM papers WHERE pdf_path = ?", (downloaded,)).fetchone()
+        if downloaded and not in_use:
+            _abs_pdf(downloaded).unlink(missing_ok=True)
     pdf_sha256 = None
     if pdf_path and _abs_pdf(pdf_path).is_file():
         pdf_sha256 = file_sha256(_abs_pdf(pdf_path))
@@ -836,6 +840,87 @@ def papers_export(ctx, fmt, paper_id):
         return
 
     click.echo(to_bibtex(papers_data), nl=False)
+
+
+def _plan_renames(db, paper_id: int | None) -> tuple[list[tuple], list[tuple]]:
+    """Work out standard names. Returns ([(id, old path, new path)], [(id, name, reason)])."""
+    from .graph.queries import _row_to_dict
+    from .naming import library_stem
+
+    rows = [_row_to_dict(r) for r in db.execute(
+        "SELECT * FROM papers WHERE pdf_path IS NOT NULL ORDER BY id"
+    )]
+    uses = Counter(_abs_pdf(r["pdf_path"]) for r in rows)
+    taken = {p.name.lower() for p in [*uses, *PDF_DIR.glob("*")]}
+
+    renames, skipped = [], []
+    for row in rows:
+        if paper_id is not None and row["id"] != paper_id:
+            continue
+        old = _abs_pdf(row["pdf_path"])
+        stem = library_stem(row, old.stem)
+        if not old.is_file():
+            skipped.append((row["id"], old.name, "file is missing"))
+        elif old.parent != PDF_DIR:
+            skipped.append((row["id"], old.name, "stored outside the library"))
+        elif uses[old] > 1:
+            skipped.append((row["id"], old.name, "file is shared by several papers"))
+        elif stem is None:
+            skipped.append((row["id"], old.name, "no author, year or title"))
+        elif stem != old.stem:
+            name, n = f"{stem}.pdf", 2
+            while name in taken:
+                name, n = f"{stem}-{n}.pdf", n + 1
+            taken.add(name)
+            renames.append((row["id"], old, old.with_name(name)))
+    return renames, skipped
+
+
+@papers.command("rename")
+@click.argument("paper_id", type=int, required=False)
+@click.option("--yes", is_flag=True, help="Rename the files. Without it, only show the plan.")
+@click.pass_context
+def papers_rename(ctx, paper_id, yes):
+    """Give library PDFs standard names: author, year, then title.
+
+    For example almlof1982-principles-for-a-direct-scf-approach.pdf. Renames only the
+    library's own copies, not the files you imported. Papers without an author and year
+    keep their name; run 'psi papers link-all' or 'psi papers link' first.
+    """
+    db = ctx.obj["db"]
+    if paper_id is not None and not db.execute(
+        "SELECT 1 FROM papers WHERE id = ?", (paper_id,)
+    ).fetchone():
+        click.echo(f"Paper #{paper_id} not found.", err=True)
+        raise SystemExit(1)
+
+    renames, skipped = _plan_renames(db, paper_id)
+    for pid, old, new in renames:
+        click.echo(f"  #{pid}: {old.name}\n     -> {new.name}")
+    for pid, name, reason in skipped:
+        click.echo(f"  #{pid}: kept {name} ({reason})")
+
+    if not renames:
+        click.echo("Nothing to rename.")
+        return
+    if not yes:
+        click.echo(f"{len(renames)} to rename. Nothing changed. Re-run with --yes to apply.")
+        return
+
+    for pid, old, new in renames:
+        # The file moves inside the transaction, so a failure of either undoes both.
+        try:
+            db.execute(
+                "UPDATE papers SET pdf_path=? WHERE id=?", (str(new.relative_to(DATA_DIR)), pid)
+            )
+            old.rename(new)
+            db.commit()
+        except Exception:
+            db.rollback()
+            if new.exists() and not old.exists():
+                new.rename(old)
+            raise
+    click.echo(f"Renamed {len(renames)} PDFs.")
 
 
 @papers.command("tag")
