@@ -143,6 +143,23 @@ that starts Claude Code and add this to the `psi` entry in `.mcp.json`:
 "headers": { "Authorization": "Bearer ${PSI_MCP_TOKEN}" }
 ```
 
+### From a devcontainer
+
+Inside another container, `localhost` is that container. `compose.yml` therefore also
+publishes the server on `172.17.0.1`, the default Docker bridge gateway on Linux, which
+works from both the host and containers. Register it for all projects, on the host and in
+any container that has its own `~/.claude.json`:
+
+```bash
+claude mcp add --scope user --transport http psi http://172.17.0.1:8321/mcp
+```
+
+Any container on the machine can then read the library unless `PSI_MCP_TOKEN` is set.
+
+If `docker compose up` cannot bind `172.17.0.1` (Docker Desktop, or a custom bridge
+address), change or remove that line in `compose.yml`. On Docker Desktop, containers can
+use `http://host.docker.internal:8321/mcp` instead.
+
 ## Environment variables
 
 | Variable | Default | Description |
