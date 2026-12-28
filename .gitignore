@@ -10,6 +10,9 @@ build/
 # Data (user-local, reconstructed by running the tool)
 data/
 
+# Benchmark questions name the papers in your library
+benchmark/questions.json
+
 # Raw PDFs (user must populate; contents are gitignored)
 raw_pdf/*
 !raw_pdf/.gitkeep

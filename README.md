@@ -29,6 +29,8 @@ src/psi_chat/
   graph/           SQLite schema + paper queries
   ingest/          PDF→text (pymupdf + Tesseract OCR fallback), chunking, embedding (sentence-transformers)
   mcp_server/      FastMCP server exposing 7 tools for Claude
+  search.py        hybrid search: semantic + keyword rankings, without reference lists
+  benchmark.py     search quality measurements
   export.py        BibTeX export
   naming.py        author-year citation keys and PDF file names
   cli.py           click CLI
@@ -82,8 +84,13 @@ psi papers cleanup-citations           # report leftovers of the removed citatio
 psi papers related <id> [--top-k N]    # find similar papers via embedding similarity
 
 psi search <query> [--top-k N]        # RAG search across all papers
-    --paper-id ID                      # restrict to one paper
-    --mode semantic|keyword            # search mode (default: semantic)
+    --paper-id ID                      # restrict to one paper (not with --mode keyword)
+    --mode hybrid|semantic|keyword     # search mode (default: hybrid)
+        hybrid merges the semantic and keyword rankings and leaves out reference lists;
+        keyword lists matching papers instead of passages
+
+psi benchmark <questions.json>         # compare hybrid and semantic search on questions
+                                       # with known answers (see benchmark/README.md)
 
 psi ingest paper <id>                  # ingest a specific paper
     --force                            # re-extract and re-embed even if already ingested
@@ -127,8 +134,8 @@ The server exposes 7 tools for Claude:
 
 | Tool | Description |
 |------|-------------|
-| `search_papers` | RAG search across all papers |
-| `search_paper` | search within a specific paper |
+| `search_papers` | hybrid (semantic + keyword) passage search across all papers |
+| `search_paper` | the same, within a specific paper |
 | `keyword_search` | full-text keyword search (FTS5) |
 | `list_papers` | browse library (filter by year, tag) |
 | `get_paper_details` | full metadata + abstract + tags |
@@ -179,6 +186,20 @@ use `http://host.docker.internal:8321/mcp` instead.
 ```bash
 cp .env.example .env   # edit with your API keys
 ```
+
+## Upgrading from a version without hybrid search
+
+Rebuild and restart. The server then builds the passage index from the stored passages, which
+takes seconds and re-embeds nothing.
+
+```bash
+docker compose build
+docker compose up -d
+docker compose build convert   # only if you use MinerU
+```
+
+Do not skip the last step if you use `convert`: an old image does not update the new index, so
+keyword matches for papers it converts would come from their old text.
 
 ## Upgrading from a version with the citation graph
 

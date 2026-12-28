@@ -1,6 +1,6 @@
 ---
 name: psi-query
-description: Query the psi-chat paper library through the psi MCP server — semantic RAG search, FTS5 keyword search, and browsing papers. Use whenever the user asks what the library says about a topic, to find or compare papers, to pull passages from an ingested paper, or to answer a research question from their own PDFs rather than the open web.
+description: Query the psi-chat paper library through the psi MCP server — hybrid RAG search, FTS5 keyword search, and browsing papers. Use whenever the user asks what the library says about a topic, to find or compare papers, to pull passages from an ingested paper, or to answer a research question from their own PDFs rather than the open web.
 ---
 
 # Querying the psi paper library
@@ -51,13 +51,14 @@ drop away.
 |---|---|
 | Concepts, paraphrase, "what does the library say about X" | `search_papers` |
 | Passages inside one known paper | `search_paper` with its `paper_id` |
-| Exact terms: method names, notation, author surnames, acronyms | `keyword_search` |
+| Every paper that mentions an exact term, an author or a cited work | `keyword_search` |
 | Papers similar to one you already found | `get_related_papers` |
 | Just browsing what's there | `list_papers` |
 
-Run `search_papers` and `keyword_search` together when the query mixes a concept with a
-named method — embeddings find the discussion, FTS5 finds the exact mentions, and the
-overlap is usually the paper you want.
+`search_papers` and `search_paper` already merge semantic and keyword rankings, so one
+question with the method's name in it is enough. `matched_by` says which ranking found a
+passage. `keyword_search` ranks whole papers rather than passages: use it to list the papers
+that mention something.
 
 `paper_id` is an integer that only comes from a prior `list_papers`, `search_papers`, or
 `keyword_search` result. There is no lookup-by-title tool; to resolve a title, search for
@@ -89,8 +90,9 @@ explicitly asks for the full text, or when a genuinely whole-document task (summ
 the complete argument, extracting every equation) can't be served by several targeted
 searches.
 
-Note that FTS5 and semantic search both index the reference list, so a hit on a term may
-come from a citation in the bibliography rather than the paper's own content. Check the
+`search_papers` and `search_paper` leave out reference lists, though a few may slip through.
+`keyword_search` includes them, so a hit on a term may come from a citation in the
+bibliography rather than the paper's own content. Check the
 snippet before claiming a paper "discusses" something.
 
 ## Reporting results

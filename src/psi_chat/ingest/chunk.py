@@ -4,7 +4,36 @@ from __future__ import annotations
 
 import re
 
+# What bibliography entries are made of: author initials, years, journal abbreviations or
+# links, and entry numbers such as "[12] Smith", "(12) Smith", "12. Smith, J." or "12J. Smith".
+_INITIAL = re.compile(r"(?<![^\W\d_])[A-Z]\.(?=[\s,;~-]|[A-Z]\.)")
+_YEAR = re.compile(r"\b(?:1[89]\d\d|20[0-4]\d)[a-z]?\b")
+_SOURCE = re.compile(
+    r"\b(?:J|Chem|Phys|Rev|Lett|Comput|Acta|Int|Soc|Am|Mol|Proc|Theor|Mater|Sci|Adv|Commun"
+    r"|Appl|Math|Trans|Ann|Nat|Natl|Acad|Angew|Eds?|[Vv]ol|pp|et al)\.|doi|arXiv|https?:"
+)
+_ENTRY = re.compile(
+    r"(?:\[\d{1,3}\]|\(\d{1,3}\))\s+[A-Z]"
+    r"|(?<!\S)\d{1,3}(?:\.\s+[A-Z][\w'’-]+,\s[A-Z]\.|(?:[A-Z]\.[ -]?)+\s?[A-Z][a-z])"
+)
+
 _TABLE_CAPTION = re.compile(r"table\s+[A-Z]?\.?\d", re.IGNORECASE)
+
+
+def is_reference_list(text: str) -> bool:
+    """True if a chunk is mostly bibliography entries.
+
+    Judged by content, since many PDFs have no "References" heading to go by and some have
+    an appendix after it. Page footers name a journal and year too, so those alone are not
+    enough.
+    """
+    per_100 = 100 / max(len(text), 200)
+    if len(_YEAR.findall(text)) * per_100 < 0.35:
+        return False
+    if len(_ENTRY.findall(text)) >= 2:
+        return True
+    initials = len(_INITIAL.findall(text)) * per_100
+    return initials >= 1.5 and initials + len(_SOURCE.findall(text)) * per_100 >= 2
 
 
 def _is_table(para: str) -> bool:

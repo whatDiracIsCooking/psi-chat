@@ -535,6 +535,9 @@ def _clear_ingested(db, paper_id: int) -> None:
     except Exception:
         pass
 
+    from .graph.chunks import delete_chunks
+
+    delete_chunks(db, paper_id)
     db.execute("DELETE FROM papers_fts WHERE rowid = ?", (paper_id,))
     db.execute("UPDATE papers SET ingested=0 WHERE id=?", (paper_id,))
     db.commit()
@@ -635,10 +638,15 @@ def ingest_all_cmd(ctx):
 @click.argument("query")
 @click.option("--top-k", default=5, help="Number of results.")
 @click.option("--paper-id", type=int, default=None, help="Restrict to a specific paper.")
-@click.option("--mode", type=click.Choice(["semantic", "keyword"]), default="semantic", help="Search mode.")
+@click.option(
+    "--mode",
+    type=click.Choice(["hybrid", "semantic", "keyword"]),
+    default="hybrid",
+    help="hybrid merges the semantic and keyword rankings; keyword alone lists papers.",
+)
 @click.pass_context
 def search(ctx, query, top_k, paper_id, mode):
-    """Search papers by semantic similarity or keyword match."""
+    """Search papers by semantic similarity, keywords, or both."""
     if mode == "keyword":
         from .graph.queries import search_fulltext
 
@@ -655,22 +663,88 @@ def search(ctx, query, top_k, paper_id, mode):
                 click.echo(snippet)
         return
 
-    from .ingest.embed import search as _search
+    if mode == "hybrid":
+        from .search import backfill_chunks, hybrid_search
 
-    where = {"paper_id": paper_id} if paper_id else None
-    results = _search(query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, where=where)
+        db = ctx.obj["db"]
+        backfill_chunks(db, CHROMA_PATH)
+        results = hybrid_search(
+            db, query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, paper_id=paper_id
+        )
+    else:
+        results = _semantic_passages(query, top_k, paper_id)
 
     if not results:
         click.echo("No results found.")
         return
 
     for i, r in enumerate(results, 1):
-        meta = r.get("metadata", {})
-        score = r.get("score")
-        score_str = f" ({score:.3f})" if score is not None else ""
-        click.echo(f"\n--- Result {i}{score_str} ---")
-        click.echo(f"Paper: {meta.get('title', 'Unknown')} (ID: {meta.get('paper_id', '?')})")
+        found_by = " + ".join(r["matched_by"]) if mode == "hybrid" else f"{r['score']:.3f}"
+        click.echo(f"\n--- Result {i} ({found_by}) ---")
+        click.echo(f"Paper: {r['title']} (ID: {r['paper_id']})")
         click.echo(r["text"][:300])
+
+
+def _semantic_passages(query: str, top_k: int, paper_id: int | None = None) -> list[dict]:
+    """Search by embeddings alone, as passages with their paper's title and ID."""
+    from .ingest.embed import search as _search
+
+    where = {"paper_id": paper_id} if paper_id else None
+    return [
+        {
+            "text": r["text"],
+            "score": r["score"],
+            "title": r["metadata"].get("title", "Unknown"),
+            "paper_id": r["metadata"].get("paper_id"),
+        }
+        for r in _search(query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, where=where)
+    ]
+
+
+@cli.command()
+@click.argument("questions", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.pass_context
+def benchmark(ctx, questions):
+    """Compare hybrid with semantic-only search on questions with known answers.
+
+    QUESTIONS is a JSON file; see benchmark/README.md for the format.
+    """
+    from .benchmark import DEPTH, TOP, load_questions, run, summarize
+    from .search import backfill_chunks, hybrid_search
+
+    db = ctx.obj["db"]
+    backfill_chunks(db, CHROMA_PATH)
+    searchers = {
+        "semantic": lambda q: _semantic_passages(q, DEPTH),
+        "hybrid": lambda q: hybrid_search(db, q, CHROMA_PATH, EMBEDDING_MODEL, top_k=DEPTH),
+    }
+    try:
+        rows, missing = run(db, load_questions(questions), searchers)
+    except ValueError as e:  # includes malformed JSON
+        raise click.ClickException(f"{questions}: {e}")
+    for ref in missing:
+        click.echo(f"Not in the library: {ref}", err=True)
+    if not rows:
+        raise click.ClickException("None of the expected papers are in the library.")
+
+    click.echo(f"Rank of the first passage from an expected paper (- = not in the top {DEPTH})")
+    click.echo("semantic  hybrid  question")
+    for row in rows:
+        ranks = [row["scores"][name]["first_rank"] or "-" for name in searchers]
+        click.echo(f"{ranks[0]:>8}  {ranks[1]:>6}  {row['question']}")
+
+    labels = {
+        "hit": f"Questions with a hit in the top {TOP}",
+        "precision": f"Top-{TOP} passages from expected papers",
+        "coverage": f"Expected papers found in the top {DEPTH}",
+        "references": f"Top-{TOP} passages that are reference lists",
+        "mrr": "Mean reciprocal rank (1 = always first)",
+    }
+    totals = {name: summarize(rows, name) for name in searchers}
+    click.echo(f"\n{len(rows)} questions{'':<32}semantic  hybrid")
+    for key, label in labels.items():
+        fmt = ".2f" if key == "mrr" else ".0%"
+        click.echo(f"{label:<44}{totals['semantic'][key]:>8{fmt}}{totals['hybrid'][key]:>8{fmt}}")
 
 
 @cli.group()
