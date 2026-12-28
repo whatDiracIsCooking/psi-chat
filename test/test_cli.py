@@ -217,7 +217,7 @@ class TestImportLocalLookup:
         ("lookup", "message"),
         [
             (AsyncMock(side_effect=RuntimeError("rate limited")), "lookup failed (rate limited)"),
-            (AsyncMock(return_value=None), "No Semantic Scholar match"),
+            (AsyncMock(return_value=None), "No match found"),
         ],
     )
     def test_missing_metadata_is_reported(self, tmp_path, monkeypatch, lookup, message):
@@ -228,7 +228,11 @@ class TestImportLocalLookup:
         monkeypatch.setattr(cli_module, "PDF_DIR", tmp_path / "pdfs")
         pdf = tmp_path / "paper.pdf"
         pdf.write_bytes(b"not a real pdf")
-        with patch("psi_chat.downloader.semantic_scholar.search_s2_by_title", lookup):
+        crossref = AsyncMock(return_value=[])
+        with (
+            patch("psi_chat.downloader.crossref.search_crossref_by_title", crossref),
+            patch("psi_chat.downloader.semantic_scholar.search_s2_by_title", lookup),
+        ):
             result = CliRunner().invoke(cli, ["import-local", str(pdf), "--no-ingest"])
         assert result.exit_code == 0, result.output
         assert message in result.output

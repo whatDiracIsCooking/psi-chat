@@ -175,25 +175,29 @@ def find_by_identifier(
     return _row_to_dict(row)
 
 
-def apply_s2_match(conn: sqlite3.Connection, paper_id: int, match: dict) -> int | None:
-    """Store Semantic Scholar metadata on a paper.
+def apply_match(conn: sqlite3.Connection, paper_id: int, match: dict) -> int | None:
+    """Store looked-up metadata on a paper, keeping what the match leaves blank.
 
-    If another paper already has this S2 ID, changes nothing and returns that paper's ID.
+    If another paper already has the match's S2 ID, arXiv ID or DOI, changes nothing and
+    returns that paper's ID.
     """
     other = conn.execute(
-        "SELECT id FROM papers WHERE s2_id = ? AND id != ?", (match["s2_id"], paper_id)
+        "SELECT id FROM papers WHERE id != ? AND (s2_id = NULLIF(?, '') "
+        "OR arxiv_id = NULLIF(?, '') OR LOWER(doi) = LOWER(NULLIF(?, '')))",
+        (paper_id, match.get("s2_id"), match.get("arxiv_id"), match.get("doi")),
     ).fetchone()
     if other:
         return other["id"]
     conn.execute(
-        "UPDATE papers SET s2_id=?, "
+        "UPDATE papers SET s2_id=COALESCE(NULLIF(?, ''), s2_id), "
         "arxiv_id=COALESCE(NULLIF(?, ''), arxiv_id), "
         "doi=COALESCE(NULLIF(?, ''), doi), "
-        "authors=?, abstract=?, "
+        "authors=COALESCE(NULLIF(?, '[]'), authors), "
+        "abstract=COALESCE(NULLIF(?, ''), abstract), "
         "year=COALESCE(?, year) "
         "WHERE id=?",
         (
-            match["s2_id"],
+            match.get("s2_id"),
             match.get("arxiv_id", ""),
             match.get("doi", ""),
             json.dumps(match.get("authors", [])),

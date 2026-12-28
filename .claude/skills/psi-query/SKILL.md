@@ -25,7 +25,7 @@ c = sqlite3.connect(SQLITE_PATH)
 q = lambda s: c.execute(s).fetchone()[0]
 print('papers       ', q('select count(*) from papers'))
 print('ingested     ', q('select count(*) from papers where ingested=1'))
-print('linked to S2 ', q(\"select count(*) from papers where s2_id is not null and s2_id != ''\"))
+print('with authors ', q(\"select count(*) from papers where coalesce(authors, '') not in ('', '[]')\"))
 print('with year    ', q('select count(*) from papers where year is not null'))
 print('tag rows     ', q('select count(*) from tags'))
 "
@@ -34,10 +34,11 @@ print('tag rows     ', q('select count(*) from tags'))
 Run it once at the start of a session that leans on metadata, year filters, or tags.
 Interpreting the counts:
 
-- **`linked to S2` is 0** → the library was built by `import-local`, so metadata came
-  from PDF text alone. `authors`, `year`, `doi`, `s2_id`, and `abstract` are `null` for
-  every paper; only `title` and the extracted text exist. Never report "this paper has
-  no abstract" as a fact about the paper — it means the metadata was never fetched.
+- **`with authors` is 0** → no metadata was ever looked up. `authors`, `year` and
+  `abstract` are `null` for every paper; only `title`, the extracted text and any arXiv ID
+  or DOI printed in the PDF exist. `psi papers link-all` fills them in.
+- **A missing `abstract`** is not a fact about the paper: Crossref often has none.
+  A missing `s2_id` is normal too, since Semantic Scholar is only the fallback.
 - **`with year` / `tag rows` is 0** → the `year=` and `tag=` filters on `list_papers`
   match nothing. Call it unfiltered and filter by title yourself.
 
