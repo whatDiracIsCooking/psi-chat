@@ -7,6 +7,8 @@ services:
       - ./raw_pdf:/raw_pdf:ro
     ports:
       - "127.0.0.1:8321:8321"
+      # Docker's default bridge gateway, so that devcontainers can connect too.
+      - "172.17.0.1:8321:8321"
     environment:
       PSI_DATA_DIR: /data
       S2_API_KEY: ${S2_API_KEY:-}
