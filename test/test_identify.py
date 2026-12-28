@@ -74,6 +74,7 @@ def s2_paper(title=TITLE, s2_id="s2a", doi=DOI, arxiv_id=""):
     return {
         "s2_id": s2_id, "arxiv_id": arxiv_id, "doi": doi, "title": title,
         "authors": ["Ada Author"], "abstract": "", "year": 2020,
+        "provider": "Semantic Scholar",
     }
 
 
@@ -83,7 +84,6 @@ def lib(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_module, "DATA_DIR", data)
     monkeypatch.setattr(cli_module, "PDF_DIR", data / "pdfs")
     monkeypatch.setattr(cli_module, "SQLITE_PATH", data / "db" / "psi.db")
-    monkeypatch.setattr(cli_module, "S2_API_KEY", "test")  # no sleeps between lookups
     db = init_db(data / "db" / "psi.db")
     yield db
     db.close()
@@ -91,13 +91,28 @@ def lib(tmp_path, monkeypatch):
 
 @pytest.fixture
 def s2():
-    """Mock Semantic Scholar: nothing is found unless a test says so."""
-    base = "psi_chat.downloader.semantic_scholar"
+    """Mock Semantic Scholar: nothing is found, there or elsewhere, unless a test says so."""
+    base = "psi_chat.downloader"
     with (
-        patch(f"{base}.fetch_s2_paper", AsyncMock(return_value=None)) as fetch,
-        patch(f"{base}.search_s2_by_title", AsyncMock(return_value=None)) as search,
+        patch(f"{base}.metadata.fetch_arxiv_metadata", AsyncMock(return_value=None)),
+        patch(f"{base}.metadata.fetch_crossref_work", AsyncMock(return_value=None)),
+        patch(f"{base}.crossref.search_crossref_by_title", AsyncMock(return_value=[])),
+        patch(f"{base}.metadata.fetch_s2_paper", AsyncMock(return_value=None)) as fetch,
+        patch(f"{base}.semantic_scholar.search_s2_by_title", AsyncMock(return_value=None)) as search,
     ):
         yield fetch, search
+
+
+@pytest.fixture
+def crossref(s2):
+    """Mock Crossref on top of `s2`: (fetch by DOI, search by title)."""
+    from psi_chat.downloader import crossref, metadata
+
+    return metadata.fetch_crossref_work, crossref.search_crossref_by_title
+
+
+def crossref_paper(**changes):
+    return s2_paper(s2_id=None) | {"provider": "Crossref"} | changes
 
 
 def run(*args):
@@ -117,7 +132,7 @@ def rows(db):
 def test_import_links_by_doi(lib, s2, tmp_path):
     fetch, search = s2
     fetch.return_value = s2_paper()
-    assert "Linked to S2: s2a" in import_pdf(make_pdf(tmp_path / "a.pdf"))
+    assert "Linked to Semantic Scholar: s2a" in import_pdf(make_pdf(tmp_path / "a.pdf"))
     assert fetch.call_args.args == (f"DOI:{DOI}",)
     search.assert_not_called()
     assert (rows(lib)[0]["s2_id"], rows(lib)[0]["year"]) == ("s2a", 2020)
@@ -137,7 +152,7 @@ def test_import_drops_identifier_of_cited_paper(lib, s2, tmp_path):
 
 def test_import_rejects_wrong_title_search_hit(lib, s2, tmp_path):
     s2[1].return_value = s2_paper(title="Unrelated Top Search Result")
-    assert "No Semantic Scholar match" in import_pdf(make_pdf(tmp_path / "a.pdf", note="none"))
+    assert "No match found" in import_pdf(make_pdf(tmp_path / "a.pdf", note="none"))
     assert rows(lib)[0]["s2_id"] is None
 
 
@@ -236,3 +251,60 @@ def test_add_updates_local_paper_and_keeps_its_pdf(lib, s2, tmp_path):
     assert (paper["pdf_path"], paper["arxiv_id"], paper["s2_id"]) == (
         "pdfs/a.pdf", "2301.00774", "s2a",
     )
+
+
+def test_crossref_match_needs_no_s2(lib, s2, crossref, tmp_path):
+    crossref[0].return_value = crossref_paper()
+    assert f"Linked to Crossref: {DOI}" in import_pdf(make_pdf(tmp_path / "a.pdf"))
+    s2[0].assert_not_called()
+    (paper,) = rows(lib)
+    assert (paper["authors"], paper["year"], paper["s2_id"]) == ('["Ada Author"]', 2020, None)
+    assert "already have metadata" in run("papers", "link-all")
+
+
+def test_crossref_search_uses_first_hit_that_fits(lib, s2, crossref, tmp_path):
+    crossref[1].return_value = [
+        crossref_paper(title=f"Perspective on {TITLE}", doi="10.1/perspective"),
+        crossref_paper(authors=["Re Viewer"], doi="10.1/review"),
+        crossref_paper(title=f"{TITLE}: Not Printed", main_title=TITLE),
+    ]
+    import_pdf(make_pdf(tmp_path / "a.pdf", note="none", body="Ada Author"))
+    assert rows(lib)[0]["doi"] == DOI
+    s2[1].assert_not_called()
+
+
+def test_failed_identifier_lookup_still_tries_the_title(lib, s2, crossref, tmp_path):
+    s2[0].side_effect = RuntimeError("rate limited")
+    crossref[1].return_value = [crossref_paper()]
+    out = import_pdf(make_pdf(tmp_path / "a.pdf", body="Ada Author"))
+    assert "Linked to Crossref" in out
+
+
+def test_match_for_another_papers_doi_is_not_linked(lib, s2, crossref, tmp_path):
+    lib.execute("INSERT INTO papers (title, doi) VALUES ('Other', ?)", (DOI.upper(),))
+    lib.commit()
+    crossref[1].return_value = [crossref_paper()]
+    out = import_pdf(make_pdf(tmp_path / "a.pdf", note="none", body="Ada Author"))
+    assert "Not linked: #1 is already linked" in out
+    assert rows(lib)[1]["doi"] is None
+
+
+def test_update_prefers_doi_and_keeps_what_crossref_lacks(lib, s2, crossref):
+    lib.execute(
+        "INSERT INTO papers (title, doi, arxiv_id, s2_id, abstract, authors) "
+        "VALUES ('Old', ?, '2301.00774', 's2a', 'Kept', '[\"Kept\"]')", (DOI,)
+    )
+    lib.commit()
+    crossref[0].return_value = crossref_paper(authors=[])
+    run("papers", "update", 1)
+    (paper,) = rows(lib)
+    assert (paper["title"], paper["s2_id"]) == (TITLE, "s2a")
+    assert (paper["abstract"], paper["authors"]) == ("Kept", '["Kept"]')
+
+
+def test_link_clears_the_previous_s2_id(lib, s2, crossref):
+    lib.execute("INSERT INTO papers (title, s2_id) VALUES ('Wrong', 'other')")
+    lib.commit()
+    crossref[0].return_value = crossref_paper()
+    assert "Linked paper #1 to Crossref" in run("papers", "link", 1, f"doi:{DOI}")
+    assert (rows(lib)[0]["title"], rows(lib)[0]["s2_id"]) == (TITLE, None)

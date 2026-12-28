@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from ..config import MAX_PDF_BYTES, safe_filename
-from .http_utils import download_with_limit
+from .http_utils import download_with_limit, get_with_retry
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ARXIV_PDF_URL = "https://arxiv.org/pdf"
@@ -77,29 +77,32 @@ def _parse_entry(entry: ET.Element) -> dict:
         "abstract": " ".join(text("summary").split()),
         "year": year,
         "doi": doi,
+        "s2_id": None,
+        "provider": "arXiv",
     }
 
 
-async def fetch_arxiv_metadata(arxiv_id: str) -> dict:
-    """Fetch paper metadata from the arXiv Atom API."""
+async def fetch_arxiv_metadata(arxiv_id: str) -> dict | None:
+    """Fetch paper metadata from the arXiv Atom API. Returns None if not found."""
     aid = normalize_arxiv_id(arxiv_id)
-    await _rate_limit()
     async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        resp = await client.get(ARXIV_API_URL, params={"id_list": aid})
+        resp = await get_with_retry(
+            client, ARXIV_API_URL, _rate_limit, params={"id_list": aid}
+        )
         resp.raise_for_status()
 
     root = ET.fromstring(resp.text)
     entries = root.findall(f"{ATOM_NS}entry")
     if not entries:
-        raise ValueError(f"No results for arxiv ID: {aid}")
+        return None
 
     entry = entries[0]
-    error = entry.find(f"{ARXIV_NS}comment")
     id_el = entry.find(f"{ATOM_NS}id")
     if id_el is not None and "api/errors" in (id_el.text or ""):
-        raise ValueError(f"arXiv API error for {aid}")
+        return None
 
-    return _parse_entry(entry)
+    paper = _parse_entry(entry)
+    return paper if paper["title"] else None
 
 
 async def download_arxiv_pdf(arxiv_id: str, dest_dir: Path) -> Path:

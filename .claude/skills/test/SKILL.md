@@ -42,7 +42,7 @@ calling a change done; they are independent, so they can run at the same time.
 
 **The live-API tests.** `test_copies_new_pdfs` and `test_copies_companion_txt`
 in `test/test_cli.py` run `psi sync` without mocking its title lookup, so each
-PDF queries the real Semantic Scholar API. When that API rate-limits (HTTP
+PDF queries the real Crossref and Semantic Scholar APIs. When one rate-limits (HTTP
 429), the client backs off and retries and the tests can take minutes. That
 looks like a hang but is not one. The lookup's errors are swallowed, so a slow
 run says nothing about the change. Give them a generous timeout or run them in
@@ -66,7 +66,7 @@ the old ones alone unless asked, rather than burying a change in lint fixes.
 - **OCR output.** The tests check that the fallback is attempted and that it
   fails quietly, not that Tesseract reads text correctly. Tesseract is installed
   in the Docker image and may be missing on the host.
-- **Live downloads.** arXiv, Semantic Scholar and Unpaywall are mocked in
+- **Live downloads.** arXiv, Crossref, Semantic Scholar and Unpaywall are mocked in
   `test/test_downloader.py`.
 - **The image and the running server.** Nothing builds the `Dockerfile` or
   talks to a deployed server.

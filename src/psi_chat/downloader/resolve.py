@@ -6,7 +6,8 @@ import logging
 import re
 from pathlib import Path
 
-from .arxiv import download_arxiv_pdf, fetch_arxiv_metadata, normalize_arxiv_id
+from .arxiv import download_arxiv_pdf, normalize_arxiv_id
+from .metadata import fetch_metadata
 from .semantic_scholar import fetch_s2_paper
 from .unpaywall import download_unpaywall_pdf
 
@@ -60,33 +61,16 @@ async def resolve_and_download(
     s2_api_key: str = "",
     unpaywall_email: str = "",
 ) -> dict:
-    """Resolve metadata via S2/arXiv and download PDF via arXiv > Unpaywall > skip."""
+    """Resolve metadata and download the PDF via arXiv > Unpaywall > skip.
+
+    If neither has a PDF, Semantic Scholar is asked whether the DOI has an arXiv version.
+    """
     id_type, id_value = _parse_identifier(identifier)
     _validate_identifier(id_type, id_value)
 
-    metadata: dict = {}
     pdf_path: Path | None = None
-
-    if id_type == "arxiv":
-        s2_key = f"arxiv:{id_value}"
-    elif id_type == "doi":
-        s2_key = f"DOI:{id_value}"
-    else:
-        s2_key = id_value
-
-    try:
-        s2_data = await fetch_s2_paper(s2_key, api_key=s2_api_key)
-    except Exception as e:
-        log.warning("Semantic Scholar lookup failed for %s: %s", s2_key, e)
-        s2_data = None
-
-    if s2_data:
-        metadata = s2_data
-    elif id_type == "arxiv":
-        metadata = await fetch_arxiv_metadata(id_value)
-        metadata["s2_id"] = None
-
-    if not metadata.get("title"):
+    metadata = await fetch_metadata(id_type, id_value, s2_api_key)
+    if not metadata or not metadata.get("title"):
         raise ValueError(f"Could not resolve metadata for: {identifier}")
 
     if id_type == "arxiv" or metadata.get("arxiv_id"):
@@ -103,6 +87,17 @@ async def resolve_and_download(
             )
         except Exception as e:
             log.warning("Unpaywall download failed for %s: %s", metadata["doi"], e)
+
+    # Crossref does not say whether a paper is also on arXiv.
+    if pdf_path is None and metadata.get("provider") == "Crossref":
+        try:
+            s2_data = await fetch_s2_paper(f"DOI:{metadata['doi']}", api_key=s2_api_key)
+            if s2_data and s2_data["arxiv_id"]:
+                pdf_path = await download_arxiv_pdf(s2_data["arxiv_id"], pdf_dir)
+                metadata["arxiv_id"] = s2_data["arxiv_id"]
+                metadata["s2_id"] = s2_data["s2_id"]
+        except Exception as e:  # noqa: BLE001 - any failure means try the next source
+            log.warning("No arXiv version found for %s: %s", metadata["doi"], e)
 
     if pdf_path is None:
         log.warning("No PDF source found for: %s", identifier)

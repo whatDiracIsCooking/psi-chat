@@ -1,4 +1,4 @@
-"""Tests for arXiv, Semantic Scholar, and Unpaywall download backends."""
+"""Tests for arXiv, Crossref, Semantic Scholar, and Unpaywall backends."""
 
 from pathlib import Path
 
@@ -12,9 +12,19 @@ from psi_chat.downloader.arxiv import (
     fetch_arxiv_metadata,
     download_arxiv_pdf,
 )
+from psi_chat.downloader.crossref import (
+    _parse_work,
+    fetch_crossref_work,
+    search_crossref_by_title,
+)
+from psi_chat.downloader.metadata import fetch_metadata
 from psi_chat.downloader.semantic_scholar import fetch_s2_paper, search_s2_by_title, _parse_paper
 from psi_chat.downloader.unpaywall import find_open_access_pdf
-from psi_chat.downloader.resolve import _parse_identifier, _validate_identifier
+from psi_chat.downloader.resolve import (
+    _parse_identifier,
+    _validate_identifier,
+    resolve_and_download,
+)
 
 
 ARXIV_RESPONSE = """<?xml version="1.0" encoding="UTF-8"?>
@@ -47,6 +57,18 @@ UNPAYWALL_RESPONSE = {
         "url": "https://example.com/paper",
     }
 }
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    """Skip rate-limit and backoff sleeps. Returns the delays asked for."""
+    delays = []
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr("asyncio.sleep", sleep)
+    return delays
 
 
 def test_normalize_arxiv_id():
@@ -109,9 +131,6 @@ def test_parse_s2_paper():
 @respx.mock
 @pytest.mark.asyncio
 async def test_fetch_s2_paper():
-    import psi_chat.downloader.semantic_scholar as s2
-    s2._semaphore = None
-
     respx.get("https://api.semanticscholar.org/graph/v1/paper/arxiv:2301.00774").mock(
         return_value=httpx.Response(200, json=S2_PAPER_RESPONSE)
     )
@@ -123,9 +142,6 @@ async def test_fetch_s2_paper():
 @respx.mock
 @pytest.mark.asyncio
 async def test_fetch_s2_paper_not_found():
-    import psi_chat.downloader.semantic_scholar as s2
-    s2._semaphore = None
-
     respx.get("https://api.semanticscholar.org/graph/v1/paper/arxiv:9999.99999").mock(
         return_value=httpx.Response(404)
     )
@@ -221,9 +237,6 @@ S2_SEARCH_RESPONSE = {"data": [S2_PAPER_RESPONSE], "total": 1}
 @respx.mock
 @pytest.mark.asyncio
 async def test_search_s2_by_title():
-    import psi_chat.downloader.semantic_scholar as s2
-    s2._semaphore = None
-
     respx.get("https://api.semanticscholar.org/graph/v1/paper/search").mock(
         return_value=httpx.Response(200, json=S2_SEARCH_RESPONSE)
     )
@@ -236,11 +249,136 @@ async def test_search_s2_by_title():
 @respx.mock
 @pytest.mark.asyncio
 async def test_search_s2_by_title_no_results():
-    import psi_chat.downloader.semantic_scholar as s2
-    s2._semaphore = None
-
     respx.get("https://api.semanticscholar.org/graph/v1/paper/search").mock(
         return_value=httpx.Response(200, json={"data": [], "total": 0})
     )
     result = await search_s2_by_title("Nonexistent Paper Title XYZ")
     assert result is None
+
+
+ARXIV_URL = "https://export.arxiv.org/api/query"
+CROSSREF_URL = "https://api.crossref.org/works"
+S2_URL = "https://api.semanticscholar.org/graph/v1/paper"
+EMPTY_FEED = '<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+
+CROSSREF_WORK = {
+    "DOI": "10.1234/test",
+    "title": ["Principles for a direct <scp>SCF</scp> approach &amp;amp; more"],
+    "subtitle": ["A Review"],
+    "author": [
+        {"given": "K.", "family": "Faegri", "suffix": "Jr."},
+        {"name": "Some Collaboration"},
+    ],
+    "abstract": "<jats:title>Abstract</jats:title><jats:p>One.</jats:p><jats:p>Two.</jats:p>",
+    "issued": {"date-parts": [[1982, 9]]},
+}
+
+
+def test_parse_crossref_work():
+    work = _parse_work(CROSSREF_WORK)
+    assert work["main_title"] == "Principles for a direct SCF approach & more"
+    assert work["title"] == "Principles for a direct SCF approach & more: A Review"
+    assert work["authors"] == ["K. Faegri", "Some Collaboration"]
+    assert work["abstract"] == "One. Two."
+    assert work["year"] == 1982
+
+
+def test_parse_crossref_work_with_gaps():
+    work = _parse_work(
+        {"title": ["A Book"], "editor": [{"family": "Ed"}], "issued": {"date-parts": [[None]]}}
+    )
+    assert (work["authors"], work["year"], work["abstract"]) == (["Ed"], None, "")
+    assert _parse_work({"DOI": "10.1234/untitled", "title": []}) is None
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_crossref_doi_is_escaped_in_the_url():
+    route = respx.get(url__startswith=CROSSREF_URL).mock(
+        return_value=httpx.Response(200, json={"message": CROSSREF_WORK})
+    )
+    assert await fetch_crossref_work("10.1234/a#b?c")
+    assert route.calls[0].request.url.raw_path == b"/works/10.1234%2Fa%23b%3Fc"
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_crossref_search_skips_untitled_works():
+    respx.get(CROSSREF_URL).mock(
+        return_value=httpx.Response(
+            200, json={"message": {"items": [{"DOI": "10.1/x"}, CROSSREF_WORK]}}
+        )
+    )
+    assert [w["doi"] for w in await search_crossref_by_title("direct SCF")] == ["10.1234/test"]
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_key", ["", "key"])
+async def test_s2_backs_off_then_gives_up(no_waiting, api_key):
+    route = respx.get(f"{S2_URL}/abc").mock(return_value=httpx.Response(429))
+    with pytest.raises(httpx.HTTPStatusError):
+        await fetch_s2_paper("abc", api_key=api_key)
+    assert route.call_count == 5
+    assert [d for d in no_waiting if d in (2, 4, 8, 16, 32)] == [2, 4, 8, 16]
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_spaces_requests(no_waiting):
+    from psi_chat.downloader.http_utils import RateLimiter
+
+    limiter = RateLimiter(1.0)
+    for _ in range(3):
+        await limiter.wait()
+    assert no_waiting == pytest.approx([1.0, 2.0], abs=0.1)  # the clock is not advanced
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize("doi", ["10.48550/arXiv.2301.00774", None])
+async def test_metadata_from_arxiv_does_not_ask_s2(doi):
+    respx.get(ARXIV_URL).mock(return_value=httpx.Response(200, text=ARXIV_RESPONSE))
+    found = await (fetch_metadata("doi", doi) if doi else fetch_metadata("arxiv", "2301.00774"))
+    assert (found["provider"], found["arxiv_id"]) == ("arXiv", "2301.00774")
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "primary", [httpx.Response(200, text=EMPTY_FEED), httpx.Response(500)]
+)
+async def test_metadata_falls_back_to_s2(primary):
+    respx.get(ARXIV_URL).mock(return_value=primary)
+    respx.get(f"{S2_URL}/arxiv:2301.00774").mock(
+        return_value=httpx.Response(200, json=S2_PAPER_RESPONSE)
+    )
+    assert (await fetch_metadata("arxiv", "2301.00774v2"))["provider"] == "Semantic Scholar"
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_metadata_not_found_differs_from_failure():
+    crossref = respx.get(url__startswith=CROSSREF_URL).mock(return_value=httpx.Response(404))
+    respx.get(url__startswith=S2_URL).mock(return_value=httpx.Response(404))
+    assert await fetch_metadata("doi", "10.1234/test") is None
+    crossref.mock(return_value=httpx.Response(500))
+    with pytest.raises(httpx.HTTPStatusError):
+        await fetch_metadata("doi", "10.1234/test")
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize("s2_status", [200, 404])
+async def test_add_by_doi_finds_the_arxiv_pdf_through_s2(tmp_path, s2_status):
+    respx.get(url__startswith=CROSSREF_URL).mock(
+        return_value=httpx.Response(200, json={"message": CROSSREF_WORK})
+    )
+    respx.get(url__startswith=S2_URL).mock(
+        return_value=httpx.Response(s2_status, json=S2_PAPER_RESPONSE)
+    )
+    respx.get("https://arxiv.org/pdf/2301.00774").mock(
+        return_value=httpx.Response(200, content=b"%PDF")
+    )
+    found = await resolve_and_download("doi:10.1234/test", tmp_path)
+    assert found["year"] == 1982  # still Crossref's metadata
+    assert bool(found["pdf_path"]) == (s2_status == 200)

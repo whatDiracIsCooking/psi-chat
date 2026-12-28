@@ -25,7 +25,7 @@ docker compose run --rm psi papers list
 raw_pdf/           local PDFs to import
 data/              persistent volume (SQLite, ChromaDB, PDFs, extracted text)
 src/psi_chat/
-  downloader/      arXiv, Semantic Scholar, Unpaywall backends
+  downloader/      arXiv, Crossref, Semantic Scholar, Unpaywall backends
   graph/           SQLite schema + paper queries
   ingest/          PDF→text (pymupdf + Tesseract OCR fallback), chunking, embedding (sentence-transformers)
   mcp_server/      FastMCP server exposing 7 tools for Claude
@@ -37,18 +37,18 @@ src/psi_chat/
 ## CLI reference
 
 ```
-psi add <identifier>                   # download + ingest from arXiv/S2/Unpaywall
+psi add <identifier>                   # download + ingest (metadata: arXiv/Crossref/S2; PDF: arXiv/Unpaywall)
     identifiers: arxiv:ID, doi:DOI, s2:ID, or bare arXiv ID / DOI
     --no-ingest                        # skip auto-ingest
     --from-file <path>                 # add multiple papers from a file (one ID per line)
 
 psi import-local <path>               # import a local PDF or directory of PDFs
     --no-ingest                        # skip auto-ingest
-    --no-link                          # skip Semantic Scholar lookup
-                                       # (recommended for bulk imports without S2_API_KEY;
-                                       #  run 'psi papers link-all' afterwards)
+    --no-link                          # skip the metadata lookup, e.g. when offline
+                                       # (run 'psi papers link-all' afterwards)
     titles come from PDF metadata, else the largest-font text on page 1
-    auto-links to Semantic Scholar by the arXiv ID or DOI printed in the PDF, else by title;
+    looks up authors, year etc. by the arXiv ID or DOI printed in the PDF, else by title:
+        arXiv and Crossref first, Semantic Scholar only if they find nothing;
         a match is used only if its title (and, for title searches, an author) is in the PDF
     skips PDFs already in the library (same contents, or same arXiv ID / DOI), whatever
         their file name; supplements are imported but not auto-linked
@@ -67,13 +67,13 @@ psi papers list [--year YEAR]          # list papers
     --tag TAG                          # filter by tag
 psi papers show <id>                   # detailed metadata (includes tags)
 psi papers remove <id>                 # delete paper + embeddings
-psi papers link <id> <identifier>      # link to S2 by arxiv:ID, doi:DOI, or s2:ID
-psi papers link-all                    # bulk-link unlinked papers via S2 (arXiv ID, DOI, else title)
+psi papers link <id> <identifier>      # set metadata by arxiv:ID, doi:DOI, or s2:ID
+psi papers link-all                    # look up papers that have no authors yet
 psi papers export [--format bibtex]    # export library as BibTeX
     --paper-id ID                      # export a single paper
 psi papers tag <id> <tag>              # add a tag
 psi papers untag <id> <tag>            # remove a tag
-psi papers update <id>                 # re-fetch metadata from Semantic Scholar
+psi papers update <id>                 # re-fetch metadata by DOI, arXiv ID or S2 ID
 psi papers rename [<id>]               # preview standard names for the library's PDFs, e.g.
                                        # almlof1982-principles-for-a-direct-scf-approach.pdf
     --yes                              # rename them (raw_pdf/ is never touched)
@@ -165,7 +165,7 @@ use `http://host.docker.internal:8321/mcp` instead.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PSI_DATA_DIR` | `/data` (Docker) / `./data` (local) | data directory |
-| `S2_API_KEY` | | Semantic Scholar API key (optional, increases rate limits) |
+| `S2_API_KEY` | | Semantic Scholar API key (optional; it is only the fallback for metadata) |
 | `UNPAYWALL_EMAIL` | | email for Unpaywall API (required for OA PDF lookup) |
 | `PSI_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | sentence-transformers model |
 | `PSI_MCP_PORT` | `8321` | MCP server port |

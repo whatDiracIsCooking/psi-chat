@@ -43,7 +43,7 @@ def cli(ctx):
 
 
 class _SkipLink(Exception):
-    """Internal sentinel: Semantic Scholar lookup disabled via --no-link."""
+    """Internal sentinel: metadata lookup disabled via --no-link."""
 
 
 def _read_id_file(path: str) -> list[str]:
@@ -112,34 +112,62 @@ def _library_dest(pdf: Path, sha256: str) -> Path:
     return dest
 
 
-def _lookup_s2(title: str, ids: dict, pages: list[str]) -> tuple[dict | None, bool]:
-    """Look a PDF up on Semantic Scholar by identifier, then by title.
+def _lookup(title: str, ids: dict, pages: list[str]) -> tuple[dict | None, bool]:
+    """Look a PDF's metadata up by identifier, then by title.
 
-    A result is used only if its title matches the PDF. One found by title must also have
-    an author named in the PDF, since a book review carries the book's title. Returns (match, wrong_id), where
-    wrong_id means the identifiers belong to some other paper.
+    arXiv and Crossref are asked first, Semantic Scholar only if they find nothing. A
+    result is used only if its title matches the PDF. One found by title must also have an
+    author named in the PDF, since a book review carries the book's title. Returns (match,
+    wrong_id), where wrong_id means the identifiers belong to some other paper. Raises if
+    nothing matched but a lookup failed, so the caller can suggest a retry.
     """
-    from .downloader.semantic_scholar import fetch_s2_paper, search_s2_by_title
+    from .downloader.crossref import search_crossref_by_title
+    from .downloader.metadata import fetch_metadata
+    from .downloader.semantic_scholar import search_s2_by_title
     from .ingest.identify import author_matches, title_matches
 
     def matches(result):
-        if not result or not result.get("s2_id"):
-            return False
-        return title_matches(result.get("title"), title, pages)
+        # A subtitle is not always printed next to the title, so either form will do.
+        titles = (result.get("title"), result.get("main_title"))
+        return any(title_matches(t, title, pages) for t in titles if t)
+
+    def search_s2(query):
+        result = asyncio.run(search_s2_by_title(query, api_key=S2_API_KEY))
+        return [result] if result else []
 
     wrong_id = False
-    for prefix, value in (("arxiv", ids["arxiv_id"]), ("DOI", ids["doi"])):
+    error = None
+    for id_type, value in (("arxiv", ids["arxiv_id"]), ("doi", ids["doi"])):
         if not value:
             continue
-        result = asyncio.run(fetch_s2_paper(f"{prefix}:{value}", api_key=S2_API_KEY))
-        if matches(result):
+        try:
+            result = asyncio.run(fetch_metadata(id_type, value, S2_API_KEY))
+        except Exception as e:  # noqa: BLE001 - any failure means try the next source
+            error = e
+            continue
+        if result and matches(result):
             return result, False
         wrong_id = wrong_id or bool(result)
 
-    result = asyncio.run(search_s2_by_title(title, api_key=S2_API_KEY))
-    if matches(result) and author_matches(result.get("authors") or [], pages):
-        return result, wrong_id
+    for search in (lambda q: asyncio.run(search_crossref_by_title(q)), search_s2):
+        try:
+            results = search(title)
+        except Exception as e:  # noqa: BLE001 - any failure means try the next source
+            error = e
+            continue
+        for result in results:
+            if matches(result) and author_matches(result.get("authors") or [], pages):
+                return result, wrong_id
+
+    if error and not wrong_id:
+        raise error
     return None, wrong_id
+
+
+def _match_label(match: dict) -> str:
+    """Describe a match, e.g. 'Crossref: 10.1021/acs.jctc.0c00768'."""
+    ids = {"arXiv": "arxiv_id", "Crossref": "doi"}
+    return f"{match['provider']}: {match[ids.get(match['provider'], 's2_id')]}"
 
 
 def _add_single(db, identifier, do_ingest):
@@ -184,7 +212,8 @@ def _add_single(db, identifier, do_ingest):
     if existing:
         paper_id = existing["id"]
         db.execute(
-            "UPDATE papers SET title=?, authors=?, abstract=?, year=?, "
+            "UPDATE papers SET title=?, authors=COALESCE(NULLIF(?, '[]'), authors), "
+            "abstract=COALESCE(NULLIF(?, ''), abstract), year=COALESCE(?, year), "
             "doi=COALESCE(NULLIF(?, ''), doi), arxiv_id=COALESCE(NULLIF(?, ''), arxiv_id), "
             "s2_id=COALESCE(?, s2_id), pdf_path=COALESCE(?, pdf_path), "
             "pdf_sha256=COALESCE(?, pdf_sha256), source=? WHERE id=?",
@@ -317,21 +346,21 @@ def sync(ctx, source, raw_pdf_dir, ingest):
 @click.option(
     "--link/--no-link",
     default=True,
-    help="Look up each paper on Semantic Scholar by arXiv ID, DOI or title. Use --no-link "
-    "for bulk imports without an S2_API_KEY (rate limits make it slow), then run "
-    "'psi papers link-all' later.",
+    help="Look up each paper's metadata by arXiv ID, DOI or title. Use --no-link to import "
+    "without network access, then run 'psi papers link-all' later.",
 )
 @click.pass_context
 def import_local(ctx, path, ingest, link):
     """Import a local PDF or directory of PDFs.
 
-    Skips PDFs already in the library, whatever their file name. Auto-links to
-    Semantic Scholar by the arXiv ID or DOI printed in the PDF, else by title. A
-    companion .txt file alongside the PDF overrides text extraction.
+    Skips PDFs already in the library, whatever their file name. Looks up
+    metadata by the arXiv ID or DOI printed in the PDF, else by title, on arXiv and
+    Crossref, then Semantic Scholar. A companion .txt file alongside the PDF
+    overrides text extraction.
     """
     import shutil
 
-    from .graph.queries import apply_s2_match
+    from .graph.queries import apply_match
     from .ingest.extract import extract_title
     from .ingest.identify import file_sha256, find_identifiers, front_pages, is_supplement
     from .ingest.pipeline import ingest_paper as _ingest_paper
@@ -388,7 +417,7 @@ def import_local(ctx, path, ingest, link):
         paper_id = cursor.lastrowid
         click.echo(f"Imported #{paper_id}: {title[:70]}")
 
-        s2_meta = None
+        found = None
         try:
             if not link:
                 raise _SkipLink
@@ -396,26 +425,26 @@ def import_local(ctx, path, ingest, link):
                 click.echo("  Supplement: not linked. Use 'psi papers link' to set it by hand.")
                 raise _SkipLink
 
-            s2_match, wrong_id = _lookup_s2(title, ids, pages)
+            match, wrong_id = _lookup(title, ids, pages)
             if wrong_id:
                 click.echo("  Ignoring the identifier in the PDF: it belongs to another paper.")
                 ids = {"arxiv_id": "", "doi": ""}
                 db.execute("UPDATE papers SET arxiv_id=NULL, doi=NULL WHERE id=?", (paper_id,))
                 db.commit()
-            if s2_match:
-                other = apply_s2_match(db, paper_id, s2_match)
+            if match:
+                other = apply_match(db, paper_id, match)
                 if other:
-                    click.echo(f"  Not linked: #{other} is already linked to {s2_match['s2_id']}")
+                    click.echo(f"  Not linked: #{other} is already linked to {_match_label(match)}")
                 else:
-                    s2_meta = s2_match
-                    click.echo(f"  Linked to S2: {s2_match['s2_id']}")
+                    found = match
+                    click.echo(f"  Linked to {_match_label(match)}")
             else:
-                click.echo("  No Semantic Scholar match; authors and year not filled in.")
+                click.echo("  No match found; authors and year not filled in.")
         except _SkipLink:
             pass
         except Exception as e:
             click.echo(
-                f"  Semantic Scholar lookup failed ({e}). "
+                f"  Metadata lookup failed ({e}). "
                 "Run 'psi papers link-all' later to retry.",
                 err=True,
             )
@@ -429,11 +458,11 @@ def import_local(ctx, path, ingest, link):
 
         if ingest:
             metadata = {"title": title, **ids, "year": None}
-            if s2_meta:
+            if found:
                 metadata.update({
-                    "arxiv_id": s2_meta.get("arxiv_id") or ids["arxiv_id"],
-                    "doi": s2_meta.get("doi") or ids["doi"],
-                    "year": s2_meta.get("year"),
+                    "arxiv_id": found.get("arxiv_id") or ids["arxiv_id"],
+                    "doi": found.get("doi") or ids["doi"],
+                    "year": found.get("year"),
                 })
             result = _ingest_paper(paper_id, dest, TEXT_DIR, CHROMA_PATH, metadata, EMBEDDING_MODEL, db_conn=db)
             db.execute("UPDATE papers SET text_path=?, ingested=1 WHERE id=?", (result["text_path"], paper_id))
@@ -763,8 +792,8 @@ def papers_remove(ctx, paper_id):
 @click.pass_context
 def papers_link(ctx, paper_id, identifier):
     """Link a paper to an external identifier (arxiv:ID, doi:DOI, s2:ID)."""
+    from .downloader.metadata import fetch_metadata
     from .downloader.resolve import _parse_identifier, _validate_identifier
-    from .downloader.semantic_scholar import fetch_s2_paper
     from .graph.queries import get_paper
 
     db = ctx.obj["db"]
@@ -776,16 +805,9 @@ def papers_link(ctx, paper_id, identifier):
     id_type, id_value = _parse_identifier(identifier)
     _validate_identifier(id_type, id_value)
 
-    if id_type == "arxiv":
-        s2_key = f"arxiv:{id_value}"
-    elif id_type == "doi":
-        s2_key = f"DOI:{id_value}"
-    else:
-        s2_key = id_value
-
-    s2_data = asyncio.run(fetch_s2_paper(s2_key, api_key=S2_API_KEY))
-    if not s2_data:
-        click.echo(f"Could not find paper on Semantic Scholar: {identifier}", err=True)
+    found = asyncio.run(fetch_metadata(id_type, id_value, S2_API_KEY))
+    if not found:
+        click.echo(f"Could not find paper: {identifier}", err=True)
         raise SystemExit(1)
 
     db.execute(
@@ -796,48 +818,46 @@ def papers_link(ctx, paper_id, identifier):
         "year=COALESCE(?, year) "
         "WHERE id=?",
         (
-            s2_data["s2_id"],
-            s2_data.get("arxiv_id", ""),
-            s2_data.get("doi", ""),
-            json.dumps(s2_data.get("authors", [])),
-            s2_data.get("abstract", ""),
-            s2_data.get("title", ""),
-            s2_data.get("year"),
+            found["s2_id"],
+            found.get("arxiv_id", ""),
+            found.get("doi", ""),
+            json.dumps(found.get("authors", [])),
+            found.get("abstract", ""),
+            found.get("title", ""),
+            found.get("year"),
             paper_id,
         ),
     )
     db.commit()
-    click.echo(f"Linked paper #{paper_id} to S2: {s2_data['s2_id']}")
-    click.echo(f"  Title:  {s2_data.get('title', '')}")
-    click.echo(f"  arXiv:  {s2_data.get('arxiv_id') or 'N/A'}")
-    click.echo(f"  DOI:    {s2_data.get('doi') or 'N/A'}")
+    click.echo(f"Linked paper #{paper_id} to {_match_label(found)}")
+    click.echo(f"  Title:  {found.get('title', '')}")
+    click.echo(f"  arXiv:  {found.get('arxiv_id') or 'N/A'}")
+    click.echo(f"  DOI:    {found.get('doi') or 'N/A'}")
 
 
 @papers.command("link-all")
 @click.pass_context
 def papers_link_all(ctx):
-    """Link all papers without an S2 ID, by arXiv ID or DOI, else by title.
+    """Look up metadata for papers without authors, by arXiv ID or DOI, else by title.
 
     Identifiers not in the database yet are read from the paper's PDF.
     """
-    from .graph.queries import apply_s2_match
+    from .graph.queries import apply_match
     from .ingest.identify import find_identifiers, front_pages, is_supplement
 
     db = ctx.obj["db"]
     rows = db.execute(
         "SELECT id, title, arxiv_id, doi, pdf_path, source FROM papers "
-        "WHERE s2_id IS NULL OR s2_id = ''"
+        "WHERE COALESCE(s2_id, '') = '' AND COALESCE(authors, '') IN ('', '[]')"
     ).fetchall()
 
     if not rows:
-        click.echo("All papers already have S2 IDs.")
+        click.echo("All papers already have metadata.")
         return
 
-    import time
-
-    click.echo(f"Searching S2 for {len(rows)} unlinked papers...")
+    click.echo(f"Looking up {len(rows)} unlinked papers...")
     linked = 0
-    for i, row in enumerate(rows):
+    for row in rows:
         pdf = _abs_pdf(row["pdf_path"]) if row["pdf_path"] else None
         if is_supplement(row["title"], pdf.stem if pdf else ""):
             click.echo(f"  #{row['id']}: supplement, skipped — {row['title'][:60]}")
@@ -847,13 +867,10 @@ def papers_link_all(ctx):
         if not any(ids.values()):
             ids = find_identifiers(pages)
 
-        if i > 0 and not S2_API_KEY:
-            time.sleep(3)
         try:
-            match, wrong_id = _lookup_s2(row["title"], ids, pages)
+            match, wrong_id = _lookup(row["title"], ids, pages)
         except Exception as e:
-            click.echo(f"  #{row['id']}: S2 lookup failed ({e})")
-            time.sleep(10)
+            click.echo(f"  #{row['id']}: lookup failed ({e})")
             continue
 
         if wrong_id:
@@ -872,7 +889,7 @@ def papers_link_all(ctx):
             click.echo(f"  #{row['id']}: no match — {row['title'][:60]}")
             continue
 
-        other = apply_s2_match(db, row["id"], match)
+        other = apply_match(db, row["id"], match)
         if other:
             click.echo(f"  #{row['id']}: not linked, #{other} already is — {row['title'][:60]}")
             continue
@@ -1059,8 +1076,11 @@ def papers_untag(ctx, paper_id, tag):
 @click.argument("paper_id", type=int)
 @click.pass_context
 def papers_update(ctx, paper_id):
-    """Re-fetch metadata from Semantic Scholar for a paper."""
-    from .downloader.semantic_scholar import fetch_s2_paper
+    """Re-fetch a paper's metadata by DOI, arXiv ID or S2 ID.
+
+    The DOI comes first because it names the published version.
+    """
+    from .downloader.metadata import fetch_metadata
     from .graph.queries import get_paper
 
     db = ctx.obj["db"]
@@ -1069,21 +1089,22 @@ def papers_update(ctx, paper_id):
         click.echo(f"Paper #{paper_id} not found.", err=True)
         raise SystemExit(1)
 
-    s2_key = None
-    if p.get("s2_id"):
-        s2_key = p["s2_id"]
-    elif p.get("arxiv_id"):
-        s2_key = f"arxiv:{p['arxiv_id']}"
-    elif p.get("doi"):
-        s2_key = f"DOI:{p['doi']}"
-
-    if not s2_key:
+    known = [("doi", p.get("doi")), ("arxiv", p.get("arxiv_id")), ("s2", p.get("s2_id"))]
+    known = [(id_type, value) for id_type, value in known if value]
+    if not known:
         click.echo(f"Paper #{paper_id} has no S2 ID, arXiv ID, or DOI to look up.", err=True)
         raise SystemExit(1)
 
-    s2_data = asyncio.run(fetch_s2_paper(s2_key, api_key=S2_API_KEY))
-    if not s2_data:
-        click.echo(f"Could not find paper on Semantic Scholar: {s2_key}", err=True)
+    found = None
+    for id_type, value in known:
+        try:
+            found = asyncio.run(fetch_metadata(id_type, value, S2_API_KEY))
+        except Exception as e:  # noqa: BLE001 - any failure means try the next source
+            click.echo(f"Lookup of {value} failed: {e}", err=True)
+        if found:
+            break
+    if not found:
+        click.echo(f"Could not find metadata for paper #{paper_id}.", err=True)
         raise SystemExit(1)
 
     db.execute(
@@ -1091,22 +1112,22 @@ def papers_update(ctx, paper_id):
         "arxiv_id=COALESCE(NULLIF(?, ''), arxiv_id), "
         "doi=COALESCE(NULLIF(?, ''), doi), "
         "title=COALESCE(NULLIF(?, ''), title), "
-        "authors=?, abstract=COALESCE(NULLIF(?, ''), abstract), "
+        "authors=COALESCE(NULLIF(?, '[]'), authors), abstract=COALESCE(NULLIF(?, ''), abstract), "
         "year=COALESCE(?, year) "
         "WHERE id=?",
         (
-            s2_data.get("s2_id", ""),
-            s2_data.get("arxiv_id", ""),
-            s2_data.get("doi", ""),
-            s2_data.get("title", ""),
-            json.dumps(s2_data.get("authors", [])),
-            s2_data.get("abstract", ""),
-            s2_data.get("year"),
+            found.get("s2_id", ""),
+            found.get("arxiv_id", ""),
+            found.get("doi", ""),
+            found.get("title", ""),
+            json.dumps(found.get("authors", [])),
+            found.get("abstract", ""),
+            found.get("year"),
             paper_id,
         ),
     )
     db.commit()
-    click.echo(f"Updated paper #{paper_id}: {s2_data.get('title', '')}")
+    click.echo(f"Updated paper #{paper_id}: {found.get('title', '')}")
 
 
 @papers.command("related")
