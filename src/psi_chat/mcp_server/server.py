@@ -16,7 +16,8 @@ from ..graph.queries import (
     list_papers as _list_papers,
     search_fulltext as _search_fulltext,
 )
-from ..ingest.embed import find_related as _find_related, search as _search
+from ..ingest.embed import find_related as _find_related
+from ..search import backfill_chunks, hybrid_search
 
 
 class BearerTokenVerifier(TokenVerifier):
@@ -41,38 +42,31 @@ def create_app() -> FastMCP:
     auth = BearerTokenVerifier(MCP_TOKEN) if MCP_TOKEN else None
     app = FastMCP("psi-chat", auth=auth)
     db = init_db(SQLITE_PATH)
+    backfill_chunks(db, CHROMA_PATH)
 
     @app.tool()
     def search_papers(query: str, top_k: int = 5) -> list[dict]:
         """Search across all ingested papers for passages relevant to a query.
 
-        Returns passages with paper attribution (title, paper_id, year).
+        Combines semantic similarity with keyword matching, so both paraphrases and exact
+        terms work. Reference lists are left out. Returns passages with paper attribution
+        (title, paper_id, year), best first; matched_by says which search found each one.
         """
         top_k = max(1, min(top_k, 50))
-        results = _search(query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k)
-        return [
-            {
-                "text": r["text"],
-                "score": r.get("score"),
-                "title": r["metadata"].get("title", ""),
-                "paper_id": r["metadata"].get("paper_id"),
-                "arxiv_id": r["metadata"].get("arxiv_id", ""),
-                "year": r["metadata"].get("year"),
-            }
-            for r in results
-        ]
+        return hybrid_search(db, query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k)
 
     @app.tool()
     def search_paper(query: str, paper_id: int, top_k: int = 5) -> list[dict]:
-        """Search within a specific paper for relevant passages."""
+        """Search within a specific paper for relevant passages, by meaning and keywords.
+
+        Leaves out the paper's reference list.
+        """
         top_k = max(1, min(top_k, 50))
-        results = _search(
-            query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, where={"paper_id": paper_id}
+        results = hybrid_search(
+            db, query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, paper_id=paper_id
         )
-        return [
-            {"text": r["text"], "score": r.get("score"), "chunk_index": r["metadata"].get("chunk_index")}
-            for r in results
-        ]
+        keys = ("text", "score", "chunk_index", "matched_by")
+        return [{k: r[k] for k in keys} for r in results]
 
     @app.tool()
     def list_papers(year: int | None = None, tag: str | None = None, limit: int = 50) -> list[dict]:
@@ -134,7 +128,8 @@ def create_app() -> FastMCP:
     def keyword_search(query: str, limit: int = 20) -> list[dict]:
         """Full-text keyword search over ingested paper text (FTS5).
 
-        Returns matching papers with text snippets. Use search_papers for semantic similarity.
+        Returns matching papers with text snippets, reference lists included. Use
+        search_papers for passages that answer a question.
         """
         limit = max(1, min(limit, 100))
         results = _search_fulltext(db, query, limit=limit)

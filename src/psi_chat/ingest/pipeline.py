@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 
+from ..graph.chunks import index_chunks
 from .chunk import chunk_text
 from .embed import embed_and_store
 from .extract import extract_text
@@ -25,7 +26,7 @@ def ingest_paper(
     """Run the full extract -> chunk -> embed pipeline for a single paper.
 
     If {text_dir}/{paper_id}.txt already exists, uses it instead of extracting.
-    When db_conn is provided, also populates the FTS5 index.
+    When db_conn is provided, also populates the FTS5 indexes.
     """
     text_dir.mkdir(parents=True, exist_ok=True)
     text_path = text_dir / f"{paper_id}.txt"
@@ -47,6 +48,7 @@ def ingest_paper(
             (paper_id, text),
         )
         db_conn.commit()
+        index_chunks(db_conn, paper_id, dict(enumerate(chunks)))
 
     log.info("Ingested paper %d: %d chunks", paper_id, num_chunks)
     return {"text_path": str(text_path), "num_chunks": num_chunks}

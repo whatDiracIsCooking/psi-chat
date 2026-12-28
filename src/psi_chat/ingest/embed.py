@@ -18,13 +18,15 @@ _LATEX_LAYOUT = re.compile(
 _MIN_PROSE_LETTERS = 40
 
 _model: SentenceTransformer | None = None
+_model_name = ""
 
 
 def get_model(model_name: str = "all-MiniLM-L6-v2") -> SentenceTransformer:
     """Return a cached SentenceTransformer instance, loading on first call."""
-    global _model
-    if _model is None or _model.model_card_data.model_name != model_name:
+    global _model, _model_name
+    if _model is None or _model_name != model_name:
         _model = SentenceTransformer(model_name)
+        _model_name = model_name
     return _model
 
 

@@ -1,0 +1,10 @@
+[
+  {
+    "question": "How does self-attention replace recurrence in sequence models?",
+    "papers": ["arxiv:1706.03762"]
+  },
+  {
+    "question": "How is a deep residual network trained?",
+    "papers": ["arxiv:1512.03385", "title:Deep Residual Learning"]
+  }
+]

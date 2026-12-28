@@ -1,4 +1,4 @@
-"""SQLite DDL for the papers, tags and full-text tables."""
+"""SQLite DDL for the papers, tags, passages and full-text tables."""
 
 SCHEMA_DDL = """
 CREATE TABLE IF NOT EXISTS papers (
@@ -29,4 +29,26 @@ CREATE TABLE IF NOT EXISTS tags (
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(text);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id           INTEGER PRIMARY KEY,
+    paper_id     INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    chunk_index  INTEGER NOT NULL,
+    is_reference INTEGER NOT NULL DEFAULT 0,
+    text         TEXT NOT NULL,
+    UNIQUE (paper_id, chunk_index)
+);
+
+-- Indexes chunks.text without storing it again; the triggers keep the two in step.
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    text, content='chunks', content_rowid='id', tokenize='porter unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS chunks_after_insert AFTER INSERT ON chunks BEGIN
+    INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS chunks_after_delete AFTER DELETE ON chunks BEGIN
+    INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
 """
