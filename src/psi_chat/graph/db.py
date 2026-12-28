@@ -26,10 +26,12 @@ def init_db(db_path: Path) -> sqlite3.Connection:
 
 def _add_missing_columns(conn: sqlite3.Connection) -> None:
     """Bring a database created by an older version up to the current schema."""
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(papers)")}
-    if "pdf_sha256" not in columns:
+    for table, column, kind in (("papers", "pdf_sha256", "TEXT"), ("chunks", "page", "INTEGER")):
+        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column in columns:
+            continue
         try:
-            conn.execute("ALTER TABLE papers ADD COLUMN pdf_sha256 TEXT")
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         except sqlite3.OperationalError as e:
             # The server and the CLI may both upgrade the same database at once.
             if "duplicate column" not in str(e):

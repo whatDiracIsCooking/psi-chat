@@ -9,7 +9,8 @@ from pathlib import Path
 from ..graph.chunks import index_chunks
 from .chunk import chunk_text
 from .embed import embed_and_store
-from .extract import extract_text
+from .extract import extract_pages, join_pages
+from .pages import locate_chunks
 
 log = logging.getLogger(__name__)
 
@@ -26,16 +27,18 @@ def ingest_paper(
     """Run the full extract -> chunk -> embed pipeline for a single paper.
 
     If {text_dir}/{paper_id}.txt already exists, uses it instead of extracting.
-    When db_conn is provided, also populates the FTS5 indexes.
+    When db_conn is provided, also populates the FTS5 indexes and the passages' page numbers.
     """
     text_dir.mkdir(parents=True, exist_ok=True)
     text_path = text_dir / f"{paper_id}.txt"
 
+    pages = None
     if text_path.exists():
         text = text_path.read_text(encoding="utf-8")
         log.info("Using existing text for paper %d: %s", paper_id, text_path)
     else:
-        text = extract_text(pdf_path)
+        pages = extract_pages(pdf_path)
+        text = join_pages(pages, pdf_path.name)
         text_path.write_text(text, encoding="utf-8")
 
     chunks = chunk_text(text)
@@ -48,10 +51,27 @@ def ingest_paper(
             (paper_id, text),
         )
         db_conn.commit()
-        index_chunks(db_conn, paper_id, dict(enumerate(chunks)))
+        located = find_pages(chunks, pdf_path, pages)
+        index_chunks(db_conn, paper_id, dict(enumerate(chunks)), dict(enumerate(located)))
 
     log.info("Ingested paper %d: %d chunks", paper_id, num_chunks)
     return {"text_path": str(text_path), "num_chunks": num_chunks}
+
+
+def find_pages(
+    chunks: list[str], pdf_path: Path, pages: list[str] | None = None
+) -> list[int | None]:
+    """Return the PDF page of each chunk, reading the PDF unless its pages are given.
+
+    Page numbers are an extra, so a PDF that cannot be read gives None for every chunk.
+    """
+    if pages is None:
+        try:
+            pages = extract_pages(pdf_path)
+        except (OSError, RuntimeError, ValueError) as e:
+            log.warning("No page numbers for %s: %s", pdf_path.name, e)
+            pages = []
+    return locate_chunks(chunks, pages)
 
 
 def ingest_all_pending(

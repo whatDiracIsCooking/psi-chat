@@ -16,6 +16,7 @@ from .config import (
     EMBEDDING_MODEL,
     MCP_PORT,
     PDF_DIR,
+    RERANKER_MODEL,
     S2_API_KEY,
     SQLITE_PATH,
     TEXT_DIR,
@@ -634,6 +635,33 @@ def ingest_all_cmd(ctx):
     click.echo(f"Ingested {count} papers.")
 
 
+@ingest.command("pages")
+@click.pass_context
+def ingest_pages_cmd(ctx):
+    """Find page numbers for papers ingested before search results had them.
+
+    Matches the stored passages with the PDFs, so no text or embedding changes. Scanned
+    PDFs need OCR, which takes a few minutes for a book.
+    """
+    from .graph.chunks import get_chunks, papers_without_pages, set_pages
+    from .ingest.pipeline import find_pages
+    from .search import backfill_chunks
+
+    db = ctx.obj["db"]
+    backfill_chunks(db, CHROMA_PATH)
+    rows = papers_without_pages(db)
+    done = 0
+    for row in rows:
+        chunks = get_chunks(db, row["id"])
+        located = find_pages(list(chunks.values()), _abs_pdf(row["pdf_path"]))
+        found = sum(page is not None for page in located)
+        if found:
+            set_pages(db, row["id"], dict(zip(chunks, located)))
+            done += 1
+        click.echo(f"#{row['id']}: {found}/{len(chunks)} passages  {row['title'][:70]}")
+    click.echo(f"Added page numbers to {done} of {len(rows)} papers.")
+
+
 @cli.command()
 @click.argument("query")
 @click.option("--top-k", default=5, help="Number of results.")
@@ -642,7 +670,8 @@ def ingest_all_cmd(ctx):
     "--mode",
     type=click.Choice(["hybrid", "semantic", "keyword"]),
     default="hybrid",
-    help="hybrid merges the semantic and keyword rankings; keyword alone lists papers.",
+    help="hybrid merges the semantic and keyword rankings and reranks them; "
+    "keyword alone lists papers.",
 )
 @click.pass_context
 def search(ctx, query, top_k, paper_id, mode):
@@ -669,7 +698,13 @@ def search(ctx, query, top_k, paper_id, mode):
         db = ctx.obj["db"]
         backfill_chunks(db, CHROMA_PATH)
         results = hybrid_search(
-            db, query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, paper_id=paper_id
+            db,
+            query,
+            CHROMA_PATH,
+            EMBEDDING_MODEL,
+            top_k=top_k,
+            paper_id=paper_id,
+            reranker_model=RERANKER_MODEL,
         )
     else:
         results = _semantic_passages(query, top_k, paper_id)
@@ -681,7 +716,8 @@ def search(ctx, query, top_k, paper_id, mode):
     for i, r in enumerate(results, 1):
         found_by = " + ".join(r["matched_by"]) if mode == "hybrid" else f"{r['score']:.3f}"
         click.echo(f"\n--- Result {i} ({found_by}) ---")
-        click.echo(f"Paper: {r['title']} (ID: {r['paper_id']})")
+        page = f", PDF page {r['page']}" if r.get("page") else ""
+        click.echo(f"Paper: {r['title']} (ID: {r['paper_id']}{page})")
         click.echo(r["text"][:300])
 
 
@@ -696,6 +732,7 @@ def _semantic_passages(query: str, top_k: int, paper_id: int | None = None) -> l
             "score": r["score"],
             "title": r["metadata"].get("title", "Unknown"),
             "paper_id": r["metadata"].get("paper_id"),
+            "chunk_index": r["metadata"].get("chunk_index"),
         }
         for r in _search(query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, where=where)
     ]
@@ -705,19 +742,29 @@ def _semantic_passages(query: str, top_k: int, paper_id: int | None = None) -> l
 @click.argument("questions", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.pass_context
 def benchmark(ctx, questions):
-    """Compare hybrid with semantic-only search on questions with known answers.
+    """Compare search methods on questions with known answers.
+
+    Shows semantic-only search, hybrid search without the reranker, and with it.
 
     QUESTIONS is a JSON file; see benchmark/README.md for the format.
     """
     from .benchmark import DEPTH, TOP, load_questions, run, summarize
+    from .graph.chunks import get_page
     from .search import backfill_chunks, hybrid_search
 
     db = ctx.obj["db"]
     backfill_chunks(db, CHROMA_PATH)
     searchers = {
-        "semantic": lambda q: _semantic_passages(q, DEPTH),
+        "semantic": lambda q: [
+            {**r, "page": get_page(db, r["paper_id"], r["chunk_index"])}
+            for r in _semantic_passages(q, DEPTH)
+        ],
         "hybrid": lambda q: hybrid_search(db, q, CHROMA_PATH, EMBEDDING_MODEL, top_k=DEPTH),
     }
+    if RERANKER_MODEL:
+        searchers["reranked"] = lambda q: hybrid_search(
+            db, q, CHROMA_PATH, EMBEDDING_MODEL, top_k=DEPTH, reranker_model=RERANKER_MODEL
+        )
     try:
         rows, missing = run(db, load_questions(questions), searchers)
     except ValueError as e:  # includes malformed JSON
@@ -727,24 +774,36 @@ def benchmark(ctx, questions):
     if not rows:
         raise click.ClickException("None of the expected papers are in the library.")
 
-    click.echo(f"Rank of the first passage from an expected paper (- = not in the top {DEPTH})")
-    click.echo("semantic  hybrid  question")
+    click.echo(f"Rank of the first correct passage (- = not in the top {DEPTH})")
+    columns = "".join(f"{name:>10}" for name in searchers)
+    click.echo(f"{columns}  question")
     for row in rows:
-        ranks = [row["scores"][name]["first_rank"] or "-" for name in searchers]
-        click.echo(f"{ranks[0]:>8}  {ranks[1]:>6}  {row['question']}")
+        ranks = "".join(f"{row['scores'][n]['first_rank'] or '-':>10}" for n in searchers)
+        click.echo(f"{ranks}  {row['question']}")
 
-    labels = {
-        "hit": f"Questions with a hit in the top {TOP}",
-        "precision": f"Top-{TOP} passages from expected papers",
-        "coverage": f"Expected papers found in the top {DEPTH}",
+    first = {"first": "Correct passage first", "hit": f"Correct passage in the top {TOP}"}
+    last = {
         "references": f"Top-{TOP} passages that are reference lists",
         "mrr": "Mean reciprocal rank (1 = always first)",
     }
-    totals = {name: summarize(rows, name) for name in searchers}
-    click.echo(f"\n{len(rows)} questions{'':<32}semantic  hybrid")
-    for key, label in labels.items():
-        fmt = ".2f" if key == "mrr" else ".0%"
-        click.echo(f"{label:<44}{totals['semantic'][key]:>8{fmt}}{totals['hybrid'][key]:>8{fmt}}")
+    papers_only = {
+        "precision": f"Top-{TOP} passages from expected papers",
+        "coverage": f"Expected papers found in the top {DEPTH}",
+    }
+    for title, exact, labels in (
+        ("find the right papers", False, first | papers_only | last),
+        ("find the right page", True, first | last),
+    ):
+        group = [row for row in rows if row["exact"] == exact]
+        if not group:
+            continue
+        totals = {name: summarize(group, name) for name in searchers}
+        heading = f"{len(group)} questions: {title}"
+        click.echo(f"\n{heading:<44}{columns}")
+        for key, label in labels.items():
+            fmt = ".2f" if key == "mrr" else ".0%"
+            values = "".join(f"{totals[name][key]:>10{fmt}}" for name in searchers)
+            click.echo(f"{label:<44}{values}")
 
 
 @cli.group()

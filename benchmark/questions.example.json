@@ -6,5 +6,10 @@
   {
     "question": "How is a deep residual network trained?",
     "papers": ["arxiv:1512.03385", "title:Deep Residual Learning"]
+  },
+  {
+    "question": "Why are the dot products divided by the square root of the key dimension?",
+    "papers": ["arxiv:1706.03762"],
+    "pages": [4]
   }
 ]

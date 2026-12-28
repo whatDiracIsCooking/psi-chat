@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     paper_id     INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
     chunk_index  INTEGER NOT NULL,
     is_reference INTEGER NOT NULL DEFAULT 0,
+    page         INTEGER,
     text         TEXT NOT NULL,
     UNIQUE (paper_id, chunk_index)
 );

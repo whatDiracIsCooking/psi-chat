@@ -18,14 +18,21 @@ _STOPWORDS = frozenset(re.findall(
 ))
 
 
-def index_chunks(conn: sqlite3.Connection, paper_id: int, chunks: dict[int, str]) -> None:
-    """Replace a paper's passages, given as {chunk_index: text}."""
+def index_chunks(
+    conn: sqlite3.Connection,
+    paper_id: int,
+    chunks: dict[int, str],
+    pages: dict[int, int | None] | None = None,
+) -> None:
+    """Replace a paper's passages, given as {chunk_index: text}, with their PDF pages if known."""
+    pages = pages or {}
     with conn:
         delete_chunks(conn, paper_id)
         conn.executemany(
-            "INSERT INTO chunks (paper_id, chunk_index, is_reference, text) VALUES (?, ?, ?, ?)",
+            "INSERT INTO chunks (paper_id, chunk_index, is_reference, page, text) "
+            "VALUES (?, ?, ?, ?, ?)",
             [
-                (paper_id, i, is_reference_list(text), text.translate(_LIGATURES))
+                (paper_id, i, is_reference_list(text), pages.get(i), text.translate(_LIGATURES))
                 for i, text in sorted(chunks.items())
             ],
         )
@@ -43,6 +50,40 @@ def papers_without_chunks(conn: sqlite3.Connection) -> list[int]:
         "AND id NOT IN (SELECT paper_id FROM chunks) ORDER BY id"
     ).fetchall()
     return [r["id"] for r in rows]
+
+
+def get_chunks(conn: sqlite3.Connection, paper_id: int) -> dict[int, str]:
+    """Return a paper's passages in document order, as {chunk_index: text}."""
+    rows = conn.execute(
+        "SELECT chunk_index, text FROM chunks WHERE paper_id = ? ORDER BY chunk_index", (paper_id,)
+    )
+    return {r["chunk_index"]: r["text"] for r in rows}
+
+
+def get_page(conn: sqlite3.Connection, paper_id: int, chunk_index: int) -> int | None:
+    """Return the PDF page a passage is on, counted from 1, or None if unknown."""
+    row = conn.execute(
+        "SELECT page FROM chunks WHERE paper_id = ? AND chunk_index = ?", (paper_id, chunk_index)
+    ).fetchone()
+    return row["page"] if row else None
+
+
+def set_pages(conn: sqlite3.Connection, paper_id: int, pages: dict[int, int | None]) -> None:
+    """Store the PDF page of each of a paper's passages, given as {chunk_index: page}."""
+    with conn:
+        conn.executemany(
+            "UPDATE chunks SET page = ? WHERE paper_id = ? AND chunk_index = ?",
+            [(page, paper_id, i) for i, page in pages.items()],
+        )
+
+
+def papers_without_pages(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Return the id, title and pdf_path of papers none of whose passages has a page."""
+    return conn.execute(
+        "SELECT id, title, pdf_path FROM papers WHERE pdf_path IS NOT NULL "
+        "AND id IN (SELECT paper_id FROM chunks GROUP BY paper_id HAVING COUNT(page) = 0) "
+        "ORDER BY id"
+    ).fetchall()
 
 
 def _match_any(query: str) -> str:

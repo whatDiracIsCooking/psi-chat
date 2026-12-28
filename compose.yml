@@ -15,6 +15,7 @@ services:
       UNPAYWALL_EMAIL: ${UNPAYWALL_EMAIL:-}
       PSI_MCP_TOKEN: ${PSI_MCP_TOKEN:-}
       PSI_EMBEDDING_MODEL: ${PSI_EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      PSI_RERANKER_MODEL: ${PSI_RERANKER_MODEL-cross-encoder/ms-marco-MiniLM-L6-v2}
       PSI_MCP_PORT: ${PSI_MCP_PORT:-8321}
     restart: unless-stopped
 
