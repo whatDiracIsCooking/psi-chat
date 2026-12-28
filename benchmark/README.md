@@ -15,10 +15,13 @@ questions, each with the papers a good search should find:
   with neither. Papers not in the library are reported and ignored.
 - List every paper that answers the question, not just the best one. A good result from a
   paper you left out counts as a miss.
+- For a question that one passage answers, add `"pages": [12]`: the PDF pages with the answer,
+  counted from 1. Only passages on those pages then count, which is a much harder test.
 - Write the questions as you would ask them, and choose the papers before looking at what the
   search returns.
 
-The output compares semantic-only with hybrid search: the rank of the first passage from an
-expected paper for each question, then averages. With a few dozen questions, a difference of
+The output compares semantic-only search, hybrid search, and hybrid search with the reranker:
+the rank of the first correct passage for each question, then averages. Questions with and
+without pages are averaged separately. With a few dozen questions, a difference of
 a few points can be chance. The reference-list figure uses the same detector that hybrid
 search filters with, so it cannot show references the detector misses.

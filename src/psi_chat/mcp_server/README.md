@@ -21,7 +21,8 @@ FastMCP server exposing the paper library to Claude via the Model Context Protoc
 | `get_related_papers` | Find similar papers via embeddings |
 
 `search_papers` and `search_paper` use `psi_chat.search.hybrid_search()`, which leaves out
-reference lists. `score` only ranks results within one search; `matched_by` lists which of
+reference lists and reranks the best passages with `PSI_RERANKER_MODEL`. `page` is the PDF page,
+counted from 1, or null. `score` only ranks results within one search; `matched_by` lists which of
 `semantic` and `keyword` found the passage.
 
 At startup, `create_app()` indexes the passages of papers ingested before hybrid search existed.

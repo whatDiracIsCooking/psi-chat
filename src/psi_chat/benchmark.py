@@ -15,11 +15,16 @@ TOP = 5  # passages a reader sees by default
 
 
 def load_questions(path: Path) -> list[dict]:
-    """Read a JSON list of {"question": str, "papers": ["doi:...", "arxiv:...", "title:..."]}."""
+    """Read a JSON list of {"question": str, "papers": ["doi:...", "arxiv:...", "title:..."]}.
+
+    A question about one passage also has "pages": the PDF pages in its one paper that answer it.
+    """
     questions = json.loads(path.read_text(encoding="utf-8"))
     for q in questions if isinstance(questions, list) else [questions]:
         if q is questions or not isinstance(q, dict) or not (q.get("question") and q.get("papers")):
             raise ValueError(f"expected a list of questions, each with papers; got {q!r}")
+        if q.get("pages") and len(q["papers"]) != 1:
+            raise ValueError(f"a question with pages must name exactly one paper; got {q!r}")
     return questions
 
 
@@ -37,18 +42,24 @@ def resolve_paper(conn: sqlite3.Connection, ref: str) -> int | None:
     return paper["id"] if paper else None
 
 
-def score_question(results: list[dict], relevant: set[int]) -> dict:
-    """Score one ranked list of passages, each with a paper_id and text."""
-    top = results[:TOP]
-    ranks = [i for i, r in enumerate(results, 1) if r["paper_id"] in relevant]
-    found = {r["paper_id"] for r in results} & relevant
+def score_question(
+    results: list[dict], relevant: set[int], pages: list[int] | None = None
+) -> dict:
+    """Score one ranked list of passages, each with a paper_id, page and text.
+
+    With pages, only passages on those pages count.
+    """
+    good = [r["paper_id"] in relevant and (not pages or r["page"] in pages) for r in results]
+    ranks = [i for i, is_good in enumerate(good, 1) if is_good]
+    found = {r["paper_id"] for r, is_good in zip(results, good) if is_good}
     return {
         "first_rank": ranks[0] if ranks else None,
+        "first": bool(ranks) and ranks[0] == 1,
         "hit": bool(ranks) and ranks[0] <= TOP,
-        "precision": sum(r["paper_id"] in relevant for r in top) / TOP,
+        "precision": sum(good[:TOP]) / TOP,
         "reciprocal_rank": 1 / ranks[0] if ranks else 0.0,
         "coverage": len(found) / min(DEPTH, len(relevant)),
-        "references": sum(is_reference_list(r["text"]) for r in top),
+        "references": sum(is_reference_list(r["text"]) for r in results[:TOP]),
     }
 
 
@@ -69,10 +80,12 @@ def run(
         relevant = {paper_id for paper_id in ids.values() if paper_id is not None}
         if relevant:
             scores = {
-                name: score_question(search(q["question"]), relevant)
+                name: score_question(search(q["question"]), relevant, q.get("pages"))
                 for name, search in searchers.items()
             }
-            rows.append({"question": q["question"], "scores": scores})
+            rows.append({
+                "question": q["question"], "exact": bool(q.get("pages")), "scores": scores
+            })
     return rows, missing
 
 
@@ -81,6 +94,7 @@ def summarize(rows: list[dict], name: str) -> dict:
     scores = [row["scores"][name] for row in rows]
     n = len(scores)
     return {
+        "first": sum(s["first"] for s in scores) / n,
         "hit": sum(s["hit"] for s in scores) / n,
         "precision": sum(s["precision"] for s in scores) / n,
         "mrr": sum(s["reciprocal_rank"] for s in scores) / n,

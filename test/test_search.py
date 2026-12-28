@@ -6,8 +6,14 @@ from unittest.mock import patch
 
 import pytest
 
-from psi_chat import benchmark, search
-from psi_chat.graph.chunks import index_chunks, papers_without_chunks, search_chunks
+from psi_chat import benchmark, rerank, search
+from psi_chat.graph.chunks import (
+    index_chunks,
+    papers_without_chunks,
+    papers_without_pages,
+    search_chunks,
+    set_pages,
+)
 from psi_chat.ingest import embed
 from psi_chat.ingest.chunk import is_reference_list
 
@@ -108,6 +114,44 @@ def test_hybrid_restricted_to_one_paper(library):
     assert semantic.call_args.kwargs["where"] == {"paper_id": 2}
 
 
+class FakeCrossEncoder:
+    """Scores a passage by how often it says "best"."""
+
+    def __init__(self, name, **kwargs):
+        if name == "missing":
+            raise OSError("not cached")
+
+    def predict(self, pairs, **kwargs):
+        return [text.count("best") for _, text in pairs]
+
+
+@pytest.fixture
+def fake_reranker(monkeypatch):
+    monkeypatch.setattr(rerank, "CrossEncoder", FakeCrossEncoder)
+    monkeypatch.setattr(rerank, "_models", {})
+
+
+@pytest.mark.parametrize(("model", "expected"), [("fake", [2, 1]), ("missing", [1, 2]), ("", [1, 2])])
+def test_reranker_reorders_and_is_optional(library, fake_reranker, model, expected):
+    semantic = [_semantic_hit(1, 0, "good"), _semantic_hit(2, 0, "best")]
+    with (
+        patch.object(search, "semantic_search", return_value=semantic),
+        patch.object(search, "search_chunks", return_value=[]),
+    ):
+        results = search.hybrid_search(library, "q", "unused", reranker_model=model)
+    assert [r["paper_id"] for r in results] == expected
+
+
+def test_results_have_pages(library):
+    library.execute("UPDATE papers SET pdf_path = 'x.pdf'")
+    assert [r["id"] for r in papers_without_pages(library)] == [1, 2]
+    set_pages(library, 1, {0: 7, 1: None})
+    assert [r["id"] for r in papers_without_pages(library)] == [2]
+    with patch.object(search, "semantic_search", return_value=[]):
+        results = search.hybrid_search(library, "intruder Boys", "unused")
+    assert {r["paper_id"]: r["page"] for r in results} == {1: 7, 2: None}
+
+
 def test_backfill_copies_passages_from_chroma(library, tmp_path):
     library.execute("INSERT INTO papers (id, title, ingested) VALUES (3, 'Old', 1)")
     collection = embed.get_chroma_client(str(tmp_path)).get_or_create_collection("papers")
@@ -144,11 +188,25 @@ def test_benchmark_scores(library):
     assert len(rows) == 1
     assert rows[0]["scores"]["s"]["first_rank"] == 2
     assert benchmark.summarize(rows, "s") == {
-        "hit": 1.0, "precision": 0.2, "mrr": 0.5, "coverage": 0.5, "references": 0.2,
+        "first": 0.0, "hit": 1.0, "precision": 0.2, "mrr": 0.5, "coverage": 0.5, "references": 0.2,
     }
 
 
-@pytest.mark.parametrize("content", ['{"question": "q"}', '[{"question": "q"}]', "not json"])
+def test_benchmark_with_pages_needs_the_right_page():
+    results = [{"paper_id": 1, "page": p, "text": ""} for p in (None, 3, 4)]
+    assert benchmark.score_question(results, {1}, pages=[4])["first_rank"] == 3
+    assert benchmark.score_question(results, {1})["first_rank"] == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"question": "q"}',
+        '[{"question": "q"}]',
+        '[{"question": "q", "papers": ["doi:a", "doi:b"], "pages": [1]}]',
+        "not json",
+    ],
+)
 def test_benchmark_rejects_malformed_files(tmp_path, content):
     path = tmp_path / "q.json"
     path.write_text(content)

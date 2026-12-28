@@ -8,7 +8,14 @@ from pathlib import Path
 from fastmcp import FastMCP
 from fastmcp.server.auth import AccessToken, TokenVerifier
 
-from ..config import CHROMA_PATH, DATA_DIR, EMBEDDING_MODEL, MCP_TOKEN, SQLITE_PATH, TEXT_DIR
+from ..config import (
+    CHROMA_PATH,
+    DATA_DIR,
+    EMBEDDING_MODEL,
+    MCP_TOKEN,
+    RERANKER_MODEL,
+    SQLITE_PATH,
+)
 from ..graph.db import init_db
 from ..graph.queries import (
     get_paper,
@@ -51,21 +58,32 @@ def create_app() -> FastMCP:
         Combines semantic similarity with keyword matching, so both paraphrases and exact
         terms work. Reference lists are left out. Returns passages with paper attribution
         (title, paper_id, year), best first; matched_by says which search found each one.
+        page counts the PDF's pages from 1, so it can differ from the printed number. It is
+        null if unknown.
         """
         top_k = max(1, min(top_k, 50))
-        return hybrid_search(db, query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k)
+        return hybrid_search(
+            db, query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, reranker_model=RERANKER_MODEL
+        )
 
     @app.tool()
     def search_paper(query: str, paper_id: int, top_k: int = 5) -> list[dict]:
         """Search within a specific paper for relevant passages, by meaning and keywords.
 
-        Leaves out the paper's reference list.
+        Leaves out the paper's reference list. page counts the PDF's pages from 1 (null if
+        unknown).
         """
         top_k = max(1, min(top_k, 50))
         results = hybrid_search(
-            db, query, CHROMA_PATH, EMBEDDING_MODEL, top_k=top_k, paper_id=paper_id
+            db,
+            query,
+            CHROMA_PATH,
+            EMBEDDING_MODEL,
+            top_k=top_k,
+            paper_id=paper_id,
+            reranker_model=RERANKER_MODEL,
         )
-        keys = ("text", "score", "chunk_index", "matched_by")
+        keys = ("text", "page", "score", "chunk_index", "matched_by")
         return [{k: r[k] for k in keys} for r in results]
 
     @app.tool()

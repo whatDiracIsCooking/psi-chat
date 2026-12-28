@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing
+import os
 import re
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pymupdf
@@ -12,6 +15,18 @@ import pymupdf
 log = logging.getLogger(__name__)
 
 OCR_CHAR_THRESHOLD = 50
+# PyMuPDF renders at 72 dpi by default, which Tesseract cannot read.
+OCR_DPI = 300
+_MAX_OCR_WORKERS = 8
+
+
+def _needs_ocr(text: str) -> bool:
+    """True if a page has almost no text, or text from a font that maps to control codes."""
+    text = text.strip()
+    if len(text) < OCR_CHAR_THRESHOLD:
+        return True
+    garbage = sum(not (c.isprintable() or c.isspace()) for c in text)
+    return garbage > 0.2 * len(text)
 
 
 def _detect_repeating_lines(pages_text: list[str], threshold: float = 0.5) -> set[str]:
@@ -38,26 +53,56 @@ def _detect_repeating_lines(pages_text: list[str], threshold: float = 0.5) -> se
     return repeating
 
 
-def extract_text(pdf_path: Path) -> str:
-    """Extract text from a PDF, with OCR fallback for low-yield pages."""
-    doc = pymupdf.open(str(pdf_path))
-    pages_text = []
+def _ocr_page(pdf_path: str, index: int) -> str | None:
+    """OCR one page, or return None if Tesseract is missing or fails."""
+    # One thread each: Tesseract's own threads slow it down when pages run in parallel.
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+    with pymupdf.open(pdf_path) as doc:
+        try:
+            page = doc[index]
+            textpage = page.get_textpage_ocr(flags=0, full=True, dpi=OCR_DPI)
+            return page.get_text("text", textpage=textpage)
+        except Exception:
+            return None
+
+
+def extract_pages(pdf_path: Path) -> list[str]:
+    """Return the text of each page, with OCR fallback for unreadable pages."""
+    with pymupdf.open(str(pdf_path)) as doc:
+        pages_text = [page.get_text("text") for page in doc]
+
+    unreadable = [i for i, text in enumerate(pages_text) if _needs_ocr(text)]
+    if not unreadable:
+        return pages_text
+
+    # A scanned book takes seconds per page, so OCR its pages in parallel. The first page
+    # shows whether OCR works at all.
+    results = [_ocr_page(str(pdf_path), unreadable[0])]
+    rest = unreadable[1:]
+    if results[0] is not None and len(rest) >= 4:
+        workers = min(_MAX_OCR_WORKERS, os.cpu_count() or 1, len(rest))
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(workers, mp_context=context) as pool:
+            results += pool.map(_ocr_page, [str(pdf_path)] * len(rest), rest)
+    elif results[0] is not None:
+        results += [_ocr_page(str(pdf_path), i) for i in rest]
+
     ocr_pages = 0
-    for page in doc:
-        text = page.get_text("text")
-        if len(text.strip()) < OCR_CHAR_THRESHOLD:
-            try:
-                tp = page.get_textpage_ocr(flags=0, full=True)
-                text = page.get_text("text", textpage=tp)
-                ocr_pages += 1
-            except Exception:
-                pass
-        pages_text.append(text)
-    doc.close()
+    for i, text in zip(unreadable, results):
+        if text is not None:
+            pages_text[i] = text
+            ocr_pages += 1
+    log.info("OCR used on %d/%d pages of %s", ocr_pages, len(pages_text), pdf_path.name)
+    return pages_text
 
-    if ocr_pages:
-        log.info("OCR used on %d/%d pages of %s", ocr_pages, len(pages_text), pdf_path.name)
 
+def extract_text(pdf_path: Path) -> str:
+    """Extract a PDF's text as one string, without repeating headers and footers."""
+    return join_pages(extract_pages(pdf_path), pdf_path.name)
+
+
+def join_pages(pages_text: list[str], name: str = "PDF") -> str:
+    """Join page texts, dropping headers and footers that repeat across pages."""
     repeating = _detect_repeating_lines(pages_text)
 
     cleaned = []
@@ -68,7 +113,7 @@ def extract_text(pdf_path: Path) -> str:
 
     total_chars = sum(len(t) for t in cleaned)
     if total_chars < 100 and len(pages_text) > 0:
-        log.warning("Only %d chars extracted from %d pages of %s", total_chars, len(pages_text), pdf_path.name)
+        log.warning("Only %d chars extracted from %d pages of %s", total_chars, len(pages_text), name)
 
     return "\n\n".join(cleaned)
 

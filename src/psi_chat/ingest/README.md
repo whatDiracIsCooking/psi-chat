@@ -9,14 +9,15 @@ PDF-to-vector pipeline: extract text, chunk, embed, and store in ChromaDB.
 | `extract.py` | PDF text extraction via pymupdf with OCR fallback (Tesseract) for scanned/image-only pages and repeating header/footer removal. |
 | `identify.py` | Identifies a PDF: content hash, the arXiv ID or DOI printed on its first two pages, title matching, and supplement detection. |
 | `chunk.py` | Text chunking with paragraph-first splitting, sentence-boundary fallback, and character-based fallback for text without punctuation. Also `is_reference_list()`, which hybrid search uses to skip bibliographies. |
+| `pages.py` | Finds the PDF page of each chunk by matching its word triples with the pages' text, in document order. Works for MinerU text too. |
 | `embed.py` | Embedding via sentence-transformers (`all-MiniLM-L6-v2`) and storage in a ChromaDB `"papers"` collection. Also provides `search()`, the semantic half of hybrid search. |
 | `mineru.py` | Optional PDF-to-Markdown conversion through MinerU's command line, for `psi convert` and `psi ingest paper --mineru`. Cleans the output for indexing: images become `[image]`, bold marks and spare spaces in LaTeX are dropped. |
-| `pipeline.py` | Orchestrator: `ingest_paper()` runs extract -> chunk -> embed for one paper and fills the full-text indexes (skips extraction if a user-supplied `.txt` already exists). `ingest_all_pending()` processes all un-ingested papers in the database. |
+| `pipeline.py` | Orchestrator: `ingest_paper()` runs extract -> chunk -> embed for one paper and fills the full-text indexes and page numbers (skips extraction if a user-supplied `.txt` already exists). `ingest_all_pending()` processes all un-ingested papers in the database. |
 
 ## Text extraction
 
 1. For each page, attempt normal text extraction via `page.get_text("text")`
-2. If a page yields fewer than 50 characters, fall back to OCR via `page.get_textpage_ocr()` (requires Tesseract; degrades gracefully if not installed)
+2. If a page yields fewer than 50 characters, or mostly control codes, fall back to OCR via `page.get_textpage_ocr()` at 300 dpi, with pages in parallel (requires Tesseract; degrades gracefully if not installed)
 3. Strip repeating headers/footers detected across pages
 4. If a user-supplied `.txt` file already exists in `data/texts/{paper_id}.txt`, extraction is skipped entirely — place a `.txt` alongside the PDF in `raw_pdf/` or directly in `data/texts/` to override
 

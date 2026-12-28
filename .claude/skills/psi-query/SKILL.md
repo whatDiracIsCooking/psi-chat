@@ -97,7 +97,7 @@ snippet before claiming a paper "discusses" something.
 
 ## Reporting results
 
-Cite as **title (#paper_id)** so the user can follow up with any tool. Quote the retrieved
+Cite as **title (#paper_id, PDF p. N)**, using the `page` of the passage if it has one, so the user can follow up with any tool. Quote the retrieved
 passage rather than paraphrasing when the user is asking what a paper actually claims, and
 keep passages from different papers clearly attributed — `search_papers` interleaves hits
 from across the library, and merging them into one summary silently invents consensus.

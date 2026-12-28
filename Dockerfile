@@ -7,7 +7,8 @@ COPY src/ src/
 RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir .
 
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+RUN python -c "from sentence_transformers import CrossEncoder, SentenceTransformer; \
+    SentenceTransformer('all-MiniLM-L6-v2'); CrossEncoder('cross-encoder/ms-marco-MiniLM-L6-v2')"
 
 # Optional image for the "convert" service: psi plus MinerU on CUDA. MinerU has its own
 # environment, installed before anything of psi's so that code changes do not reinstall it.
@@ -21,8 +22,10 @@ RUN pip install --no-cache-dir uv \
     && uv venv --python /usr/local/bin/python3.11 /opt/mineru \
     && uv pip install --no-cache --python /opt/mineru/bin/python "mineru[full]==4.5.6"
 
-# vLLM compiles GPU kernels when it starts, which needs a C compiler.
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+# vLLM compiles GPU kernels when it starts, which needs a C compiler. psi uses Tesseract to
+# find page numbers in scanned PDFs.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc libc6-dev tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 # MINERU_HOME is a volume in compose.yml: the models are downloaded on first use.

@@ -30,6 +30,7 @@ src/psi_chat/
   ingest/          PDF→text (pymupdf + Tesseract OCR fallback), chunking, embedding (sentence-transformers)
   mcp_server/      FastMCP server exposing 7 tools for Claude
   search.py        hybrid search: semantic + keyword rankings, without reference lists
+  rerank.py        reorders the best passages with a cross-encoder
   benchmark.py     search quality measurements
   export.py        BibTeX export
   naming.py        author-year citation keys and PDF file names
@@ -86,10 +87,11 @@ psi papers related <id> [--top-k N]    # find similar papers via embedding simil
 psi search <query> [--top-k N]        # RAG search across all papers
     --paper-id ID                      # restrict to one paper (not with --mode keyword)
     --mode hybrid|semantic|keyword     # search mode (default: hybrid)
-        hybrid merges the semantic and keyword rankings and leaves out reference lists;
+        hybrid merges the semantic and keyword rankings, leaves out reference lists and
+        reranks the best 50 passages;
         keyword lists matching papers instead of passages
 
-psi benchmark <questions.json>         # compare hybrid and semantic search on questions
+psi benchmark <questions.json>         # compare search methods on questions
                                        # with known answers (see benchmark/README.md)
 
 psi ingest paper <id>                  # ingest a specific paper
@@ -98,6 +100,7 @@ psi ingest paper <id>                  # ingest a specific paper
     --mineru                           # replace it with a MinerU conversion of the PDF
     --tier basic|standard|advanced     # MinerU quality tier, with --mineru
 psi ingest all                         # ingest all pending
+psi ingest pages                       # add page numbers to papers ingested without them
 
 psi serve [--transport stdio|streamable-http] [--port 8321]
 ```
@@ -142,6 +145,9 @@ The server exposes 7 tools for Claude:
 | `get_paper_text` | full extracted text |
 | `get_related_papers` | find similar papers via embeddings |
 
+Passages come with the `page` they are on, counted from the start of the PDF, so it can differ
+from the printed number. It is empty where the page is unclear.
+
 Connect via `.mcp.json` (already configured for `http://localhost:8321/mcp`).
 
 If `PSI_MCP_TOKEN` is set, HTTP clients must send it. Export the variable in the shell
@@ -176,6 +182,7 @@ use `http://host.docker.internal:8321/mcp` instead.
 | `S2_API_KEY` | | Semantic Scholar API key (optional; it is only the fallback for metadata) |
 | `UNPAYWALL_EMAIL` | | email for Unpaywall API (required for OA PDF lookup) |
 | `PSI_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | sentence-transformers model |
+| `PSI_RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L6-v2` | cross-encoder that reorders search results; set it to nothing to turn it off |
 | `PSI_MCP_PORT` | `8321` | MCP server port |
 | `PSI_MCP_TOKEN` | | bearer token for MCP server auth (optional) |
 | `PSI_MINERU_BIN` | `mineru-kit` | MinerU program used by `psi convert` |
@@ -187,16 +194,22 @@ use `http://host.docker.internal:8321/mcp` instead.
 cp .env.example .env   # edit with your API keys
 ```
 
-## Upgrading from a version without hybrid search
+## Upgrading from a version without hybrid search or page numbers
 
 Rebuild and restart. The server then builds the passage index from the stored passages, which
-takes seconds and re-embeds nothing.
+takes seconds and re-embeds nothing. `ingest pages` then finds the page of each passage by
+matching it with the PDFs. It takes a few minutes if there are scanned books.
 
 ```bash
 docker compose build
 docker compose up -d
+docker compose run --rm psi ingest pages
 docker compose build convert   # only if you use MinerU
 ```
+
+Scanned PDFs ingested before this version were read at too low a resolution, which left much
+of their text unreadable. Run `psi ingest paper ID --force` to read one again, unless its text
+comes from MinerU.
 
 Do not skip the last step if you use `convert`: an old image does not update the new index, so
 keyword matches for papers it converts would come from their old text.
