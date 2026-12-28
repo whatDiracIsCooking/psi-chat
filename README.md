@@ -107,9 +107,10 @@ docker compose build convert            # once; a 12 GB image
 docker compose run --rm convert 104     # convert paper 104 and replace its text
 ```
 
-The first run downloads 2.6 GB of models into the `mineru-models` volume. After that a
-run takes about a minute to start, then converts 1 to 2 pages a second on an RTX 3080. It
-used up to 8.2 GB of GPU memory there, so run one conversion at a time.
+The first run downloads 2.6 GB of models into the `mineru-models` volume. On a 10 GB
+RTX 3080 a 74-page paper took 2 to 6 minutes and a 479-page scanned book took 13. The book
+used up to 9.6 GB of GPU memory, so run one conversion at a time and close other programs
+that use the GPU.
 
 Equations can still be wrong while looking right, so check one against the PDF before
 relying on it. Figures, and tables MinerU reads as pictures, become `[image]`.
